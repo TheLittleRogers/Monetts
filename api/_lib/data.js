@@ -312,11 +312,12 @@ export function cardsSummary(doc) {
 
 // Resumo espelhando as fórmulas do dashboard do App.jsx.
 export function summarize(doc, month = todayStr().slice(0, 7), today = todayStr()) {
-  const { cards, transactions: tx, payments } = normalizeDoc(doc);
+  const { balance, cards, transactions: tx, payments } = normalizeDoc(doc);
   const monthTx = tx.filter((t) => t.date?.slice(0, 7) === month);
   const income = monthTx.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount, 0);
   const expenses = monthTx.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
   const accountBalance =
+    balance +
     tx
       .filter((t) => t.date <= today)
       .reduce((s, t) => s + (t.type === 'income' ? t.amount : t.type === 'expense' && t.paymentMethod === 'account' ? -t.amount : 0), 0) -

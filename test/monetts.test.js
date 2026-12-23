@@ -18,8 +18,8 @@ import {
   applyPatchTransaction,
   emptyDoc,
   listTransactions,
-  publicDoc,
   summarize,
+  publicDoc,
   validateDoc,
   validateTransactionInput,
 } from '../api/_lib/data.js';
@@ -191,4 +191,11 @@ test('cartão: editar, excluir mantendo histórico, pagamento de fatura e saldo'
   assert.equal(removed.doc.cards.length, 0);
   assert.equal(removed.doc.transactions.length, 1);
   assert.equal(removed.doc.payments.length, 1);
+});
+
+test('summarize inclui o saldo inicial no saldo em conta', () => {
+  const doc = { ...emptyDoc(), balance: 110 };
+  const summary = summarize(doc, '2026-12', '2026-12-23');
+  assert.equal(summary.accountBalance, 110);
+  assert.equal(summary.projectedBalance, 110);
 });

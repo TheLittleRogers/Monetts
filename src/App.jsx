@@ -117,7 +117,7 @@ export default function App(){
   const monthTx = tx.filter(t=>t.date?.slice(0,7)===month);
   const income = monthTx.filter(t=>t.type==='income').reduce((s,t)=>s+t.amount,0);
   const expenses = monthTx.filter(t=>t.type==='expense').reduce((s,t)=>s+t.amount,0);
-  const accountBalance = tx.filter(t=>t.date<=today()).reduce((s,t)=>s+(t.type==='income'?t.amount:t.type==='expense'&&t.paymentMethod==='account'?-t.amount:0),0) - data.payments.filter(p=>p.date<=today()).reduce((s,p)=>s+p.amount,0);
+  const accountBalance = (Number(data.balance)||0) + tx.filter(t=>t.date<=today()).reduce((s,t)=>s+(t.type==='income'?t.amount:t.type==='expense'&&t.paymentMethod==='account'?-t.amount:0),0) - data.payments.filter(p=>p.date<=today()).reduce((s,p)=>s+p.amount,0);
   const totalDebt = cards.reduce((s,c)=>s+tx.filter(t=>t.cardId===c.id).reduce((a,t)=>a+t.amount,0)-data.payments.filter(p=>p.cardId===c.id).reduce((a,p)=>a+p.amount,0),0);
   const projected = accountBalance - tx.filter(t=>t.type==='expense'&&t.paymentMethod==='account'&&t.date>today()).reduce((s,t)=>s+t.amount,0);
   const addTransaction = form => {
