@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Banknote, CalendarDays, ChartNoAxesCombined, Check, ChevronDown, CreditCard, LayoutDashboard, Menu, Moon, Plus, Settings, Sun, Target, Trash2, Wallet, X } from 'lucide-react';
+import { Activity, ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Banknote, CalendarDays, ChartNoAxesCombined, Check, ChevronDown, Cloud, CloudOff, CreditCard, LayoutDashboard, Lock, LogOut, Menu, Moon, Plus, RefreshCw, Settings, Sun, Target, Trash2, Wallet, X } from 'lucide-react';
 
 const money = n => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(n || 0));
 const monthKey = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;
@@ -8,6 +8,8 @@ const today = () => new Date().toISOString().slice(0,10);
 const seed = { balance: 0, cards: [], transactions: [], payments: [], theme: 'dark' };
 
 function loadData(){ try { return { ...seed, ...JSON.parse(localStorage.getItem('monetts-v1') || '{}') }; } catch { return seed; } }
+const hasItems = d => (d.cards?.length || 0) + (d.transactions?.length || 0) + (d.payments?.length || 0) > 0;
+const stripInternal = d => { const { _agentKeys, ...rest } = d || {}; return rest; };
 
 export default function App(){
   const [data,setData] = useState(loadData);
@@ -24,7 +26,54 @@ export default function App(){
   const [month,setMonth] = useState(monthKey(new Date()));
   const [selectedDate,setSelectedDate] = useState(today());
   const [toast,setToast] = useState('');
-  useEffect(()=>{ localStorage.setItem('monetts-v1',JSON.stringify(data)); },[data]);
+  // authState: 'checking' | 'login' | 'cloud' | 'local' (API indisponível, ex.: só Vite)
+  const [authState,setAuthState] = useState('checking');
+  // syncState: 'synced' | 'saving' | 'offline' | 'local'
+  const [syncState,setSyncState] = useState('local');
+  const [password,setPassword] = useState('');
+  const [loginError,setLoginError] = useState('');
+  const [loggingIn,setLoggingIn] = useState(false);
+  const lastSyncedRef = useRef(null);
+  const putData = async doc => {
+    setSyncState('saving');
+    try {
+      const res = await fetch('/api/data',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({data:stripInternal(doc)})});
+      if(res.status===401){ setAuthState('login'); setSyncState('offline'); return false; }
+      if(!res.ok) throw new Error('put');
+      lastSyncedRef.current = JSON.stringify(stripInternal(doc));
+      setSyncState('synced');
+      return true;
+    } catch { setSyncState('offline'); return false; }
+  };
+  const loadCloud = async () => {
+    try {
+      const res = await fetch('/api/data',{headers:{Accept:'application/json'}});
+      if(res.status===401){ setAuthState('login'); return; }
+      if(!res.ok) throw new Error('get');
+      const payload = await res.json();
+      if(!payload || !payload.data) throw new Error('payload');
+      const cloud = { ...seed, ...payload.data };
+      const local = loadData();
+      setAuthState('cloud');
+      if(!hasItems(cloud) && hasItems(local)){
+        // Migração: nuvem vazia e dados neste dispositivo sobem para a nuvem.
+        setData(local);
+        if(await putData(local)) notify('Dados deste dispositivo migrados para a nuvem.');
+      } else {
+        lastSyncedRef.current = JSON.stringify(stripInternal(cloud));
+        setData(cloud);
+        setSyncState('synced');
+      }
+    } catch { setAuthState('local'); setSyncState('local'); }
+  };
+  useEffect(()=>{ loadCloud(); },[]);
+  useEffect(()=>{
+    localStorage.setItem('monetts-v1',JSON.stringify(stripInternal(data)));
+    if(authState!=='cloud') return;
+    if(JSON.stringify(stripInternal(data))===lastSyncedRef.current) return;
+    const timer = setTimeout(()=>putData(data),800);
+    return ()=>clearTimeout(timer);
+  },[data,authState]);
   useEffect(()=>{ document.documentElement.dataset.theme=data.theme; },[data.theme]);
   useEffect(()=>{
     window.history.pushState({monetts:true},'','#dashboard');
@@ -40,6 +89,29 @@ export default function App(){
   },[]);
   const notify = msg => { setToast(msg); setTimeout(()=>setToast(''),2600); };
   const update = patch => setData(d=>({...d,...patch}));
+  const submitLogin = async e => {
+    e.preventDefault(); setLoggingIn(true); setLoginError('');
+    try {
+      const res = await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password})});
+      if(res.status===401){ setLoginError('Senha incorreta.'); return; }
+      if(!res.ok){ setLoginError('Servidor não configurado ainda. Confira as variáveis na Vercel.'); return; }
+      setPassword('');
+      await loadCloud();
+    } catch { setLoginError('Não foi possível conectar. Tente de novo.'); }
+    finally { setLoggingIn(false); }
+  };
+  const logout = async () => {
+    try { await fetch('/api/logout',{method:'POST'}); } catch {}
+    lastSyncedRef.current = null;
+    setSyncState('local');
+    setAuthState('login');
+    setDrawerOpen(false);
+  };
+  const syncLabel = authState==='local' ? 'Modo local — dados neste dispositivo'
+    : syncState==='saving' ? 'Salvando na nuvem…'
+    : syncState==='offline' ? 'Sem conexão — alterações neste dispositivo'
+    : 'Sincronizado com a nuvem';
+  const SyncIcon = authState==='local' || syncState==='offline' ? CloudOff : syncState==='saving' ? RefreshCw : Cloud;
   const cards = data.cards;
   const tx = data.transactions;
   const monthTx = tx.filter(t=>t.date?.slice(0,7)===month);
@@ -66,9 +138,11 @@ export default function App(){
   const addCard = form => { if(!form.name.trim()||Number(form.limit)<=0){notify('Informe nome e limite válido.');return;} update({cards:[...cards,{id:crypto.randomUUID(),name:form.name.trim(),limit:Number(form.limit)}]});setModal('');notify('Cartão cadastrado.'); };
   const payInvoice = form => { const amount=Number(form.amount);const card=cards.find(c=>c.id===form.cardId);if(!card||amount<=0){notify('Informe um pagamento válido.');return;} const due=tx.filter(t=>t.cardId===card.id).reduce((s,t)=>s+t.amount,0)-data.payments.filter(p=>p.cardId===card.id).reduce((s,p)=>s+p.amount,0);if(amount>due+0.001){notify('O pagamento não pode superar a dívida registrada.');return;} update({payments:[...data.payments,{id:crypto.randomUUID(),cardId:card.id,invoiceMonth:form.invoiceMonth,amount,date:form.date||today()}]});setModal('');notify(amount>=due-0.001?'Fatura quitada!':'Pagamento parcial registrado.'); };
   const nav=[['dashboard','Início',LayoutDashboard],['transactions','Movimentações',ArrowLeftRight],['calendar','Calendário',CalendarDays],['cards','Cartões',CreditCard],['wealth','Patrimônio',ChartNoAxesCombined],['more','Mais',Menu]];
+  if(authState==='checking') return <div className="login-shell"><div className="login-card"><div className="brand-mark">M</div><p className="muted">Carregando o Monetts…</p></div></div>;
+  if(authState==='login') return <div className="login-shell"><form className="login-card" onSubmit={submitLogin}><div className="brand-mark">M</div><h1>Monetts</h1><p className="muted">Digite sua senha para acessar seus dados.</p><label className="field">Senha<input type="password" autoFocus autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} placeholder="Sua senha"/></label>{loginError&&<p className="login-error">{loginError}</p>}<button className="primary-btn full" type="submit" disabled={loggingIn||!password}><Lock size={16}/> {loggingIn?'Entrando…':'Entrar'}</button></form></div>;
   return <div className="app-shell">
-    <aside className="sidebar"><div className="brand"><div className="brand-mark">M</div><div><b>Monetts</b><small>FINANCEIRO PESSOAL</small></div></div><nav>{nav.map(([id,label,Icon])=><button key={id} className={page===id?'nav-item active':'nav-item'} onClick={()=>setPage(id)}><Icon size={18}/>{label}</button>)}</nav><div className="sidebar-bottom"><button className="nav-item" onClick={()=>update({theme:data.theme==='dark'?'light':'dark'})}>{data.theme==='dark'?<Sun size={18}/>:<Moon size={18}/>}Alternar aparência</button><div className="private-note"><span className="dot"/> Seus dados ficam neste dispositivo nesta versão</div></div></aside>
-    {drawerOpen&&<div className="mobile-drawer-backdrop" onClick={()=>setDrawerOpen(false)}><aside className="mobile-drawer" onClick={e=>e.stopPropagation()}><div className="brand"><div className="brand-mark">M</div><div><b>Monetts</b><small>FINANCEIRO PESSOAL</small></div><button className="icon-btn" onClick={()=>setDrawerOpen(false)} aria-label="Fechar menu"><X size={18}/></button></div><nav>{nav.map(([id,label,Icon])=><button key={id} className={page===id?'nav-item active':'nav-item'} onClick={()=>setPage(id)}><Icon size={18}/>{label}</button>)}</nav><div className="private-note"><span className="dot"/> Seus dados ficam neste dispositivo nesta versão</div></aside></div>}
+    <aside className="sidebar"><div className="brand"><div className="brand-mark">M</div><div><b>Monetts</b><small>FINANCEIRO PESSOAL</small></div></div><nav>{nav.map(([id,label,Icon])=><button key={id} className={page===id?'nav-item active':'nav-item'} onClick={()=>setPage(id)}><Icon size={18}/>{label}</button>)}</nav><div className="sidebar-bottom"><button className="nav-item" onClick={()=>update({theme:data.theme==='dark'?'light':'dark'})}>{data.theme==='dark'?<Sun size={18}/>:<Moon size={18}/>}Alternar aparência</button>{authState==='cloud'&&<button className="nav-item" onClick={logout}><LogOut size={18}/>Sair</button>}<div className="private-note"><SyncIcon size={13}/> {syncLabel}</div></div></aside>
+    {drawerOpen&&<div className="mobile-drawer-backdrop" onClick={()=>setDrawerOpen(false)}><aside className="mobile-drawer" onClick={e=>e.stopPropagation()}><div className="brand"><div className="brand-mark">M</div><div><b>Monetts</b><small>FINANCEIRO PESSOAL</small></div><button className="icon-btn" onClick={()=>setDrawerOpen(false)} aria-label="Fechar menu"><X size={18}/></button></div><nav>{nav.map(([id,label,Icon])=><button key={id} className={page===id?'nav-item active':'nav-item'} onClick={()=>setPage(id)}><Icon size={18}/>{label}</button>)}</nav>{authState==='cloud'&&<button className="nav-item" onClick={logout}><LogOut size={18}/>Sair</button>}<div className="private-note"><SyncIcon size={13}/> {syncLabel}</div></aside></div>}
     <main className="main"><header className="topbar"><div className="mobile-heading"><button className="icon-btn mobile-menu-btn" onClick={()=>setDrawerOpen(true)} aria-label="Abrir menu de navegação"><Menu size={20}/></button><div><span className="eyebrow">CONTROLE FINANCEIRO</span><h1>{pageTitle(page)}</h1></div></div><div className="top-actions"><button className="icon-btn" title="Alternar tema" onClick={()=>update({theme:data.theme==='dark'?'light':'dark'})}>{data.theme==='dark'?<Sun size={18}/>:<Moon size={18}/>}</button><button className="primary-btn" onClick={()=>setModal('transaction')}><Plus size={18}/> Nova movimentação</button></div></header>
     {page==='dashboard'&&<><section className="hero-grid"><div className="balance-card"><div className="card-top"><span>Saldo atual da conta principal</span><Wallet size={19}/></div><strong>{money(accountBalance)}</strong><div className="balance-bottom"><span>Saldo projetado</span><b>{money(projected)}</b></div><small>O saldo considera receitas, despesas da conta e pagamentos de faturas registrados.</small></div><div className="stat-card"><span>Receitas do mês</span><strong className="positive">{money(income)}</strong><small><ArrowDownLeft size={14}/> Entradas registradas</small></div><div className="stat-card"><span>Despesas do mês</span><strong className="negative">{money(expenses)}</strong><small><ArrowUpRight size={14}/> Compras e gastos registrados</small></div></section>
     <div className="section-row"><h2>Visão mensal</h2><input type="month" value={month} onChange={e=>setMonth(e.target.value)} /></div><section className="panel-grid"><div className="panel"><div className="panel-heading"><div><h3>Resumo do mês</h3><p>Entradas e saídas registradas</p></div><Activity size={18}/></div><div className="summary-bars"><div><div className="bar-label"><span>Receitas</span><b>{money(income)}</b></div><div className="track"><i className="income-bar" style={{width:`${Math.min(100,income/Math.max(income,expenses,1)*100)}%`}}/></div></div><div><div className="bar-label"><span>Despesas</span><b>{money(expenses)}</b></div><div className="track"><i className="expense-bar" style={{width:`${Math.min(100,expenses/Math.max(income,expenses,1)*100)}%`}}/></div></div></div><div className="net-line"><span>Resultado do mês</span><b className={income-expenses>=0?'positive':'negative'}>{money(income-expenses)}</b></div></div><div className="panel"><div className="panel-heading"><div><h3>Cartões de crédito</h3><p>Saldo em aberto registrado</p></div><CreditCard size={18}/></div><div className="big-number">{money(totalDebt)}</div><p className="muted">Dívida total dos cartões, considerando pagamentos realizados.</p><button className="text-btn" onClick={()=>setPage('cards')}>Ver cartões <ChevronDown size={15}/></button></div></section>
@@ -77,13 +151,13 @@ export default function App(){
     {page==='calendar'&&<CalendarPage month={month} setMonth={setMonth} selectedDate={selectedDate} setSelectedDate={setSelectedDate} transactions={tx} payments={data.payments} cards={cards} onAdd={()=>setModal('transaction')}/>}
     {page==='cards'&&<><div className="section-row"><div><h2>Meus cartões</h2><p className="muted">Cadastre apenas o nome e o limite de cada cartão.</p></div><button className="primary-btn" onClick={()=>setModal('card')}><Plus size={17}/> Novo cartão</button></div>{cards.length===0?<Empty title="Nenhum cartão cadastrado" text="Adicione seu primeiro cartão para começar a controlar compras e faturas." action={()=>setModal('card')}/>:<div className="cards-grid">{cards.map(card=>{const gross=tx.filter(t=>t.cardId===card.id).reduce((s,t)=>s+t.amount,0);const paid=data.payments.filter(p=>p.cardId===card.id).reduce((s,p)=>s+p.amount,0);const debt=Math.max(0,gross-paid);const used=Math.min(card.limit,debt);return <div className="credit-card panel" key={card.id}><div className="credit-card-head"><div className="card-chip"><CreditCard size={20}/></div><button className="icon-btn subtle" onClick={()=>{if(confirm(`Excluir o cartão ${card.name}? As compras já lançadas serão mantidas no histórico, mas deixarão de aparecer vinculadas ao cartão.`))update({cards:cards.filter(c=>c.id!==card.id)});}}><Trash2 size={16}/></button></div><h3>{card.name}</h3><strong className="card-debt">{money(debt)}</strong><span className="muted">Em aberto registrado</span><div className="track"><i className="card-bar" style={{width:`${Math.min(100,used/Math.max(card.limit,1)*100)}%`}}/></div><div className="card-limits"><span>Limite {money(card.limit)}</span><b>Disponível {money(Math.max(0,card.limit-used))}</b></div><div className="card-actions"><button className="secondary-btn" onClick={()=>{setSelectedCard(card.id);setModal('payment')}}>Registrar pagamento</button><button className="text-btn" onClick={()=>{setSelectedCard(card.id);setPage('transactions')}}>Movimentações</button></div></div>})}</div>}</>}
     {page==='wealth'&&<section className="panel empty-panel"><ChartNoAxesCombined size={32}/><h3>Patrimônio e investimentos</h3><p>Esta área será construída na próxima etapa, com reservas, aplicações, aportes e rendimentos.</p></section>}
-    {page==='more'&&<section className="panel"><h3>Mais ferramentas</h3><div className="more-grid"><button onClick={()=>notify('Módulo de contas fixas será implementado na próxima etapa.')}><CalendarDays/>Contas e compromissos</button><button onClick={()=>notify('Módulo de dívidas será implementado na próxima etapa.')}><Banknote/>Dívidas e empréstimos</button><button onClick={()=>notify('Módulo de metas será implementado na próxima etapa.')}><Target/>Metas financeiras</button><button onClick={()=>notify('Relatórios detalhados serão implementados na próxima etapa.')}><ChartNoAxesCombined/>Relatórios</button><button onClick={()=>setModal('export')}><Settings/>Backup e dados</button></div></section>}
+    {page==='more'&&<section className="panel"><h3>Mais ferramentas</h3><div className="more-grid"><button onClick={()=>notify('Módulo de contas fixas será implementado na próxima etapa.')}><CalendarDays/>Contas e compromissos</button><button onClick={()=>notify('Módulo de dívidas será implementado na próxima etapa.')}><Banknote/>Dívidas e empréstimos</button><button onClick={()=>notify('Módulo de metas será implementado na próxima etapa.')}><Target/>Metas financeiras</button><button onClick={()=>notify('Relatórios detalhados serão implementados na próxima etapa.')}><ChartNoAxesCombined/>Relatórios</button><button onClick={()=>setModal('export')}><Settings/>Backup e dados</button>{authState==='cloud'&&<button onClick={logout}><LogOut/>Sair ({syncLabel})</button>}</div></section>}
     <footer>Monetts <span>•</span> Versão 0.7 <span>•</span> Valores em reais (BRL)</footer></main>
     <button className="fab" aria-label="Adicionar movimentação" onClick={()=>setModal('transaction')}><Plus/></button>
     {modal==='transaction'&&<TransactionModal cards={cards} initialDate={page==='calendar'?selectedDate:today()} onClose={()=>setModal('')} onSave={addTransaction}/>}
     {modal==='card'&&<CardModal onClose={()=>setModal('')} onSave={addCard}/>}
     {modal==='payment'&&<PaymentModal cards={cards} transactions={tx} payments={data.payments} initialCard={selectedCard} onClose={()=>setModal('')} onSave={payInvoice}/>}
-    {modal==='export'&&<div className="overlay"><div className="modal"><div className="modal-head"><h2>Backup dos dados</h2><button className="icon-btn" onClick={()=>setModal('')}><X/></button></div><p className="muted">Exporte uma cópia JSON dos dados deste dispositivo. Guarde o arquivo em local seguro.</p><button className="primary-btn full" onClick={()=>{const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='monetts-backup.json';a.click();URL.revokeObjectURL(a.href);setModal('');notify('Backup exportado.');}}>Exportar backup</button><label className="field">Restaurar backup<input type="file" accept="application/json" onChange={async e=>{try{const parsed=JSON.parse(await e.target.files[0].text());if(!parsed||!Array.isArray(parsed.cards)||!Array.isArray(parsed.transactions)||!Array.isArray(parsed.payments))throw Error();if(confirm('Substituir os dados atuais pelo backup selecionado?')){setData({...seed,...parsed});setModal('');notify('Backup restaurado.');}}catch{notify('Arquivo de backup inválido.');}}}/></label></div></div>}
+    {modal==='export'&&<div className="overlay"><div className="modal"><div className="modal-head"><h2>Backup dos dados</h2><button className="icon-btn" onClick={()=>setModal('')}><X/></button></div><p className="muted">Exporte uma cópia JSON dos seus dados. Guarde o arquivo em local seguro.</p><button className="primary-btn full" onClick={()=>{const blob=new Blob([JSON.stringify(stripInternal(data),null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='monetts-backup.json';a.click();URL.revokeObjectURL(a.href);setModal('');notify('Backup exportado.');}}>Exportar backup</button><label className="field">Restaurar backup<input type="file" accept="application/json" onChange={async e=>{try{const parsed=JSON.parse(await e.target.files[0].text());if(!parsed||!Array.isArray(parsed.cards)||!Array.isArray(parsed.transactions)||!Array.isArray(parsed.payments))throw Error();if(confirm('Substituir os dados atuais pelo backup selecionado?')){setData({...seed,...stripInternal(parsed)});setModal('');notify('Backup restaurado.');}}catch{notify('Arquivo de backup inválido.');}}}/></label></div></div>}
     {toast&&<div className="toast"><Check size={16}/>{toast}</div>}
   </div>;
 }

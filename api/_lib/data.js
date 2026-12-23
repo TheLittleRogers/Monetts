@@ -1,0 +1,251 @@
+// Lógica pura do documento do Monetts (sem rede), espelhando as regras do src/App.jsx.
+// Documento: { balance, theme, cards[], transactions[], payments[], _agentKeys? }
+
+export const emptyDoc = () => ({ balance: 0, cards: [], transactions: [], payments: [], theme: 'dark' });
+
+export const roundMoney = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+export function isValidDateString(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const d = new Date(`${value}T12:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === value;
+}
+
+export function validateDoc(doc) {
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return 'Documento inválido.';
+  for (const field of ['cards', 'transactions', 'payments']) {
+    if (!Array.isArray(doc[field])) return `Campo "${field}" deve ser uma lista.`;
+  }
+  return null;
+}
+
+// Normaliza para o formato conhecido, preservando o campo interno _agentKeys.
+export function normalizeDoc(doc) {
+  const base = { ...emptyDoc(), ...(doc && typeof doc === 'object' ? doc : {}) };
+  return {
+    balance: Number(base.balance) || 0,
+    theme: base.theme === 'light' ? 'light' : 'dark',
+    cards: Array.isArray(base.cards) ? base.cards : [],
+    transactions: Array.isArray(base.transactions) ? base.transactions : [],
+    payments: Array.isArray(base.payments) ? base.payments : [],
+    ...(Array.isArray(base._agentKeys) ? { _agentKeys: base._agentKeys } : {}),
+  };
+}
+
+// Versão pública do documento (sem campos internos), para o front/backup.
+export function publicDoc(doc) {
+  const { _agentKeys, ...rest } = normalizeDoc(doc);
+  return rest;
+}
+
+export function docIsEmpty(doc) {
+  const d = normalizeDoc(doc);
+  return d.cards.length === 0 && d.transactions.length === 0 && d.payments.length === 0;
+}
+
+// Mesmo cálculo de addMonths do App.jsx.
+export function addMonths(date, n) {
+  const d = new Date(`${date}T12:00:00`);
+  const day = d.getDate();
+  d.setDate(1);
+  d.setMonth(d.getMonth() + n);
+  const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+  d.setDate(Math.min(day, last));
+  return d.toISOString().slice(0, 10);
+}
+
+const todayStr = () => new Date().toISOString().slice(0, 10);
+
+// Valida e normaliza o payload de criação de movimentação.
+// Retorna { value } ou { error }.
+export function validateTransactionInput(input, cards = []) {
+  if (!input || typeof input !== 'object') return { error: 'Payload inválido.' };
+  const description = typeof input.description === 'string' ? input.description.trim() : '';
+  if (!description) return { error: 'Informe a descrição.' };
+  if (description.length > 200) return { error: 'Descrição muito longa (máx. 200 caracteres).' };
+
+  const amount = Number(input.amount);
+  if (!Number.isFinite(amount) || amount <= 0) return { error: 'Informe um valor válido maior que zero.' };
+
+  const type = input.type === 'income' ? 'income' : input.type === 'expense' ? 'expense' : null;
+  if (!type) return { error: 'Tipo deve ser "income" ou "expense".' };
+
+  const category = typeof input.category === 'string' && input.category.trim() ? input.category.trim() : 'Outros';
+  const date = input.date || todayStr();
+  if (!isValidDateString(date)) return { error: 'Data deve estar no formato YYYY-MM-DD.' };
+
+  // Receita sempre entra na conta, como no App.jsx.
+  const paymentMethod = type === 'income' ? 'account' : input.paymentMethod === 'card' ? 'card' : 'account';
+
+  let cardId;
+  let installments = 1;
+  if (paymentMethod === 'card') {
+    const card = cards.find((c) => c.id === input.cardId);
+    if (!card) return { error: 'Cartão não encontrado. Informe um cardId válido.' };
+    cardId = card.id;
+    installments = Number(input.installments || 1);
+    if (!Number.isInteger(installments) || installments < 1 || installments > 24) {
+      return { error: 'Parcelas devem ser um inteiro entre 1 e 24.' };
+    }
+  }
+
+  return {
+    value: {
+      description,
+      amount: roundMoney(amount),
+      type,
+      category,
+      date,
+      paymentMethod,
+      ...(cardId ? { cardId, installments } : {}),
+    },
+  };
+}
+
+// Monta as movimentações (1 ou N parcelas), espelhando addTransaction do App.jsx:
+// total em centavos, base = floor, resto distribuído nas primeiras parcelas.
+export function buildTransactions(value, idGen = () => crypto.randomUUID()) {
+  const { description, amount, type, category, date, paymentMethod, cardId, installments = 1 } = value;
+  if (type === 'expense' && paymentMethod === 'card') {
+    const parentId = idGen();
+    const cents = Math.round(amount * 100);
+    const base = Math.floor(cents / installments);
+    const remainder = cents - base * installments;
+    return Array.from({ length: installments }, (_, i) => ({
+      id: idGen(),
+      parentId,
+      description: installments > 1 ? `${description} (${i + 1}/${installments})` : description,
+      amount: (base + (i < remainder ? 1 : 0)) / 100,
+      type: 'expense',
+      category,
+      date: addMonths(date, i),
+      paymentMethod: 'card',
+      cardId,
+      installment: i + 1,
+      installments,
+    }));
+  }
+  return [{ id: idGen(), description, amount, type, category, date, paymentMethod: 'account' }];
+}
+
+const MAX_AGENT_KEYS = 100;
+
+// Aplica a criação ao documento, com idempotência opcional.
+// Retorna { doc, created, duplicate } ou { error }.
+export function applyCreateTransaction(doc, input, { idempotencyKey, idGen } = {}) {
+  const current = normalizeDoc(doc);
+  if (idempotencyKey) {
+    const seen = (current._agentKeys || []).find((k) => k.key === idempotencyKey);
+    if (seen) {
+      const created = current.transactions.filter((t) => seen.ids.includes(t.id));
+      return { doc: current, created, duplicate: true };
+    }
+  }
+  const { value, error } = validateTransactionInput(input, current.cards);
+  if (error) return { error };
+  const created = buildTransactions(value, idGen);
+  const next = { ...current, transactions: [...current.transactions, ...created] };
+  if (idempotencyKey) {
+    next._agentKeys = [
+      ...(current._agentKeys || []),
+      { key: idempotencyKey, ids: created.map((t) => t.id), at: new Date().toISOString() },
+    ].slice(-MAX_AGENT_KEYS);
+  }
+  return { doc: next, created, duplicate: false };
+}
+
+export function applyPatchTransaction(doc, id, patch) {
+  const current = normalizeDoc(doc);
+  const index = current.transactions.findIndex((t) => t.id === id);
+  if (index === -1) return { error: 'Movimentação não encontrada.', status: 404 };
+  if (!patch || typeof patch !== 'object') return { error: 'Payload inválido.' };
+
+  const merged = { ...current.transactions[index] };
+  for (const field of ['description', 'amount', 'type', 'category', 'date', 'paymentMethod', 'cardId']) {
+    if (patch[field] !== undefined) merged[field] = patch[field];
+  }
+  // Revalida o resultado como se fosse um lançamento novo (sem re-parcelar).
+  const { value, error } = validateTransactionInput({ ...merged, installments: 1 }, current.cards);
+  if (error) return { error };
+
+  const updated = { ...merged, ...value };
+  delete updated.installments;
+  if (value.paymentMethod === 'account') {
+    delete updated.cardId;
+    delete updated.installment;
+    delete updated.parentId;
+  } else if (merged.installments > 1) {
+    updated.installments = merged.installments;
+  }
+  const transactions = [...current.transactions];
+  transactions[index] = updated;
+  return { doc: { ...current, transactions }, updated };
+}
+
+export function applyDeleteTransaction(doc, id) {
+  const current = normalizeDoc(doc);
+  const removed = current.transactions.find((t) => t.id === id);
+  if (!removed) return { error: 'Movimentação não encontrada.', status: 404 };
+  return {
+    doc: { ...current, transactions: current.transactions.filter((t) => t.id !== id) },
+    removed,
+  };
+}
+
+export function listTransactions(doc, { from, to, category, type } = {}) {
+  const { transactions } = normalizeDoc(doc);
+  return transactions
+    .filter((t) => (!from || t.date >= from) && (!to || t.date <= to))
+    .filter((t) => (!category || t.category === category) && (!type || t.type === type))
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+}
+
+export function cardsSummary(doc) {
+  const { cards, transactions, payments } = normalizeDoc(doc);
+  return cards.map((card) => {
+    const gross = transactions.filter((t) => t.cardId === card.id).reduce((s, t) => s + t.amount, 0);
+    const paid = payments.filter((p) => p.cardId === card.id).reduce((s, p) => s + p.amount, 0);
+    const open = Math.max(0, gross - paid);
+    const used = Math.min(card.limit, open);
+    return {
+      id: card.id,
+      name: card.name,
+      limit: roundMoney(card.limit),
+      open: roundMoney(open),
+      available: roundMoney(Math.max(0, card.limit - used)),
+    };
+  });
+}
+
+// Resumo espelhando as fórmulas do dashboard do App.jsx.
+export function summarize(doc, month = todayStr().slice(0, 7), today = todayStr()) {
+  const { cards, transactions: tx, payments } = normalizeDoc(doc);
+  const monthTx = tx.filter((t) => t.date?.slice(0, 7) === month);
+  const income = monthTx.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount, 0);
+  const expenses = monthTx.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
+  const accountBalance =
+    tx
+      .filter((t) => t.date <= today)
+      .reduce((s, t) => s + (t.type === 'income' ? t.amount : t.type === 'expense' && t.paymentMethod === 'account' ? -t.amount : 0), 0) -
+    payments.filter((p) => p.date <= today).reduce((s, p) => s + p.amount, 0);
+  const projectedBalance =
+    accountBalance -
+    tx.filter((t) => t.type === 'expense' && t.paymentMethod === 'account' && t.date > today).reduce((s, t) => s + t.amount, 0);
+  const totalDebt = cards.reduce(
+    (s, c) =>
+      s +
+      tx.filter((t) => t.cardId === c.id).reduce((a, t) => a + t.amount, 0) -
+      payments.filter((p) => p.cardId === c.id).reduce((a, p) => a + p.amount, 0),
+    0,
+  );
+  return {
+    month,
+    accountBalance: roundMoney(accountBalance),
+    projectedBalance: roundMoney(projectedBalance),
+    income: roundMoney(income),
+    expenses: roundMoney(expenses),
+    result: roundMoney(income - expenses),
+    totalDebt: roundMoney(totalDebt),
+    cards: cardsSummary(doc),
+  };
+}

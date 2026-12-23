@@ -1,0 +1,148 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import {
+  createSessionToken,
+  sha256Hex,
+  verifySecret,
+  verifySessionToken,
+} from '../api/_lib/auth.js';
+import {
+  applyCreateTransaction,
+  applyDeleteTransaction,
+  applyPatchTransaction,
+  emptyDoc,
+  listTransactions,
+  publicDoc,
+  summarize,
+  validateDoc,
+  validateTransactionInput,
+} from '../api/_lib/data.js';
+
+const sampleDoc = () => ({
+  balance: 0,
+  theme: 'dark',
+  cards: [{ id: 'card1', name: 'Nubank', limit: 1000 }],
+  transactions: [
+    { id: 't1', description: 'Salário', amount: 5000, type: 'income', category: 'Salário', date: '2026-12-05', paymentMethod: 'account' },
+    { id: 't2', description: 'Mercado', amount: 300, type: 'expense', category: 'Alimentação', date: '2026-12-10', paymentMethod: 'account' },
+    { id: 't3', description: 'TV (1/3)', amount: 100, type: 'expense', category: 'Compras', date: '2026-12-15', paymentMethod: 'card', cardId: 'card1', installment: 1, installments: 3 },
+    { id: 't4', description: 'TV (2/3)', amount: 100, type: 'expense', category: 'Compras', date: '2027-01-15', paymentMethod: 'card', cardId: 'card1', installment: 2, installments: 3 },
+    { id: 't5', description: 'Aluguel futuro', amount: 1500, type: 'expense', category: 'Moradia', date: '2027-01-10', paymentMethod: 'account' },
+  ],
+  payments: [{ id: 'p1', cardId: 'card1', invoiceMonth: '2026-12', amount: 40, date: '2026-12-20' }],
+});
+
+test('verifySecret aceita o valor certo e rejeita o errado', () => {
+  const hash = sha256Hex('senha-de-teste');
+  assert.equal(verifySecret('senha-de-teste', hash), true);
+  assert.equal(verifySecret('outra-senha', hash), false);
+  assert.equal(verifySecret('', hash), false);
+  assert.equal(verifySecret('senha-de-teste', ''), false);
+  assert.equal(verifySecret('senha-de-teste', 'hash-invalido'), false);
+});
+
+test('sessão válida, expirada e adulterada', () => {
+  const secret = 'segredo-de-teste';
+  const now = 1_700_000_000;
+  const token = createSessionToken(secret, now, 3600);
+  assert.equal(verifySessionToken(token, secret, now + 10), true);
+  assert.equal(verifySessionToken(token, secret, now + 3601), false); // expirada
+  assert.equal(verifySessionToken(token, 'outro-segredo', now + 10), false);
+  assert.equal(verifySessionToken(`${token}x`, secret, now + 10), false);
+  assert.equal(verifySessionToken('lixo', secret, now), false);
+  assert.equal(verifySessionToken('', secret, now), false);
+});
+
+test('summary espelha as fórmulas do dashboard', () => {
+  const s = summarize(sampleDoc(), '2026-12', '2026-12-23');
+  assert.equal(s.income, 5000);
+  assert.equal(s.expenses, 400); // 300 conta + 100 cartão (parcela de dez)
+  assert.equal(s.result, 4600);
+  assert.equal(s.accountBalance, 5000 - 300 - 40); // receita - despesa conta - pagamento fatura
+  assert.equal(s.projectedBalance, 4660 - 1500); // menos despesa futura da conta
+  assert.equal(s.totalDebt, 200 - 40); // parcelas lançadas - pagamentos
+  assert.deepEqual(s.cards, [{ id: 'card1', name: 'Nubank', limit: 1000, open: 160, available: 840 }]);
+});
+
+test('parcelas: 300 em 3x no cartão, meses futuros e soma exata', () => {
+  let n = 0;
+  const { doc, created, duplicate } = applyCreateTransaction(
+    sampleDoc(),
+    { description: 'Geladeira', amount: 300, type: 'expense', category: 'Compras', date: '2026-12-31', paymentMethod: 'card', cardId: 'card1', installments: 3 },
+    { idGen: () => `id-${++n}` },
+  );
+  assert.equal(duplicate, false);
+  assert.equal(created.length, 3);
+  assert.deepEqual(created.map((t) => t.amount), [100, 100, 100]);
+  assert.deepEqual(created.map((t) => t.date), ['2026-12-31', '2027-01-31', '2027-02-28']);
+  assert.deepEqual(created.map((t) => t.description), ['Geladeira (1/3)', 'Geladeira (2/3)', 'Geladeira (3/3)']);
+  assert.equal(doc.transactions.length, sampleDoc().transactions.length + 3);
+});
+
+test('parcelas com resto em centavos somam o total', () => {
+  const { created } = applyCreateTransaction(sampleDoc(), {
+    description: 'Item', amount: 100, type: 'expense', category: 'Compras',
+    date: '2026-12-01', paymentMethod: 'card', cardId: 'card1', installments: 3,
+  });
+  assert.deepEqual(created.map((t) => t.amount), [33.34, 33.33, 33.33]);
+  assert.equal(Math.round(created.reduce((s, t) => s + t.amount, 0) * 100), 10000);
+});
+
+test('idempotência: mesma chave não duplica o lançamento', () => {
+  const input = { description: 'Mercado', amount: 80, type: 'expense', category: 'Alimentação', date: '2026-12-23', paymentMethod: 'account' };
+  const first = applyCreateTransaction(emptyDoc(), input, { idempotencyKey: 'chave-1' });
+  assert.equal(first.duplicate, false);
+  const second = applyCreateTransaction(first.doc, input, { idempotencyKey: 'chave-1' });
+  assert.equal(second.duplicate, true);
+  assert.equal(second.doc.transactions.length, 1);
+  assert.equal(second.created[0].id, first.created[0].id);
+  // _agentKeys é interno: não aparece na versão pública
+  assert.equal('_agentKeys' in publicDoc(second.doc), false);
+});
+
+test('validação de payload rejeita entradas inválidas', () => {
+  const cards = sampleDoc().cards;
+  assert.ok(validateTransactionInput({ description: '', amount: 10, type: 'expense' }, cards).error);
+  assert.ok(validateTransactionInput({ description: 'X', amount: 0, type: 'expense' }, cards).error);
+  assert.ok(validateTransactionInput({ description: 'X', amount: -5, type: 'expense' }, cards).error);
+  assert.ok(validateTransactionInput({ description: 'X', amount: 10, type: 'outro' }, cards).error);
+  assert.ok(validateTransactionInput({ description: 'X', amount: 10, type: 'expense', date: '23/12/2026' }, cards).error);
+  assert.ok(validateTransactionInput({ description: 'X', amount: 10, type: 'expense', date: '2026-02-30' }, cards).error);
+  assert.ok(validateTransactionInput({ description: 'X', amount: 10, type: 'expense', paymentMethod: 'card', cardId: 'nao-existe' }, cards).error);
+  assert.ok(validateTransactionInput({ description: 'X', amount: 10, type: 'expense', paymentMethod: 'card', cardId: 'card1', installments: 25 }, cards).error);
+  // receita ignora cartão e entra na conta
+  const income = validateTransactionInput({ description: 'Salário', amount: 100, type: 'income', paymentMethod: 'card', cardId: 'card1' }, cards);
+  assert.equal(income.value.paymentMethod, 'account');
+});
+
+test('validateDoc exige as três listas', () => {
+  assert.equal(validateDoc(emptyDoc()), null);
+  assert.ok(validateDoc(null));
+  assert.ok(validateDoc({ cards: [], transactions: [] }));
+  assert.ok(validateDoc({ cards: {}, transactions: [], payments: [] }));
+});
+
+test('patch e delete de movimentação', () => {
+  const doc = sampleDoc();
+  const patched = applyPatchTransaction(doc, 't2', { amount: 350.5, category: 'Mercado' });
+  assert.equal(patched.updated.amount, 350.5);
+  assert.equal(patched.updated.category, 'Mercado');
+  assert.equal(patched.doc.transactions.find((t) => t.id === 't2').amount, 350.5);
+
+  assert.equal(applyPatchTransaction(doc, 'nao-existe', { amount: 1 }).status, 404);
+  assert.ok(applyPatchTransaction(doc, 't2', { amount: -1 }).error);
+
+  const deleted = applyDeleteTransaction(doc, 't2');
+  assert.equal(deleted.removed.id, 't2');
+  assert.equal(deleted.doc.transactions.length, doc.transactions.length - 1);
+  assert.equal(applyDeleteTransaction(doc, 'nao-existe').status, 404);
+});
+
+test('listTransactions filtra e ordena desc', () => {
+  const doc = sampleDoc();
+  assert.deepEqual(listTransactions(doc, {}).map((t) => t.id), ['t4', 't5', 't3', 't2', 't1']);
+  assert.deepEqual(listTransactions(doc, { type: 'income' }).map((t) => t.id), ['t1']);
+  assert.deepEqual(listTransactions(doc, { from: '2026-12-01', to: '2026-12-31' }).map((t) => t.id), ['t3', 't2', 't1']);
+  assert.deepEqual(listTransactions(doc, { category: 'Compras' }).map((t) => t.id), ['t4', 't3']);
+});
