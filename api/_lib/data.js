@@ -477,6 +477,11 @@ function validateRecurringInput(input, cards, partial = false) {
     }
   }
   if (input?.active !== undefined) value.active = Boolean(input.active);
+  if (input?.endMonth !== undefined) {
+    if (input.endMonth === null || input.endMonth === '') value.endMonth = null;
+    else if (/^\d{4}-\d{2}$/.test(input.endMonth)) value.endMonth = input.endMonth;
+    else return { error: 'Último mês deve estar no formato YYYY-MM.' };
+  }
   return { value };
 }
 
@@ -489,6 +494,7 @@ export function applyCreateRecurringBill(doc, input, { idGen = () => crypto.rand
   );
   if (duplicate) return { doc: current, bill: duplicate, duplicate: true };
   const bill = { id: idGen(), active: true, ...value };
+  if (!bill.endMonth) delete bill.endMonth;
   return { doc: { ...current, recurringBills: [...current.recurringBills, bill] }, bill, duplicate: false };
 }
 
@@ -500,6 +506,7 @@ export function applyPatchRecurringBill(doc, id, patch) {
   if (error) return { error };
   const updated = { ...bill, ...value };
   if (updated.paymentMethod === 'account') delete updated.cardId;
+  if (!updated.endMonth) delete updated.endMonth;
   return {
     doc: { ...current, recurringBills: current.recurringBills.map((b) => (b.id === id ? updated : b)) },
     bill: updated,
@@ -529,6 +536,7 @@ export function listUpcomingBills(doc, today = todayStr()) {
       );
       let month = currentMonth;
       while (paidMonths.has(month)) month = shiftMonth(month, 1);
+      if (bill.endMonth && month > bill.endMonth) return null;
       const dueDate = dueDateForMonth(month, bill.dueDay);
       return {
         id: bill.id,
@@ -541,8 +549,10 @@ export function listUpcomingBills(doc, today = todayStr()) {
         overdue: dueDate < today,
         paymentMethod: bill.paymentMethod === 'card' ? 'card' : 'account',
         ...(bill.cardId ? { cardId: bill.cardId } : {}),
+        ...(bill.endMonth ? { endMonth: bill.endMonth } : {}),
       };
     })
+    .filter(Boolean)
     .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
 }
 

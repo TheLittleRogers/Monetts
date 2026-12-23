@@ -261,3 +261,13 @@ test('contas fixas: próximo vencimento, pagar sem duplicar e projetado', () => 
   assert.equal(upcoming.find((b) => b.id === 'rent').dueDate, '2027-01-10');
   assert.equal(summarize(doc, '2026-12', '2026-12-23').accountBalance, 800);
 });
+
+test('conta fixa com último mês some dos vencimentos depois dele', () => {
+  let doc = emptyDoc();
+  doc = applyCreateRecurringBill(doc, {
+    description: 'Empréstimo habilitação', amount: 460, dueDay: 15, endMonth: '2027-02',
+  }, { idGen: () => 'hab' }).doc;
+  assert.equal(listUpcomingBills(doc, '2027-02-01')[0].dueDate, '2027-02-15');
+  doc = applyPayRecurringBill(doc, { id: 'hab', month: '2027-02' }, { today: '2027-02-15' }).doc;
+  assert.equal(listUpcomingBills(doc, '2027-02-16').length, 0);
+});
