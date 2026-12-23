@@ -199,3 +199,14 @@ test('summarize inclui o saldo inicial no saldo em conta', () => {
   assert.equal(summary.accountBalance, 110);
   assert.equal(summary.projectedBalance, 110);
 });
+
+test('cartão guarda dia de fechamento e vencimento', () => {
+  let doc = emptyDoc();
+  doc = applyCreateCard(doc, { name: 'Nubank', limit: 800, closingDay: 21, dueDay: 28 }, { idGen: () => 'c9' }).doc;
+  assert.equal(doc.cards[0].closingDay, 21);
+  assert.equal(doc.cards[0].dueDay, 28);
+  const patched = applyPatchCard(doc, 'c9', { closingDay: 4, dueDay: 11 });
+  assert.equal(patched.card.closingDay, 4);
+  assert.ok(applyPatchCard(doc, 'c9', { closingDay: 32 }).error);
+  assert.ok(applyCreateCard(doc, { name: 'X', limit: 10, dueDay: 0 }).error);
+});
