@@ -208,6 +208,83 @@ export function applyCreateCard(doc, input, { idGen = () => crypto.randomUUID() 
   return { doc: { ...current, cards: [...current.cards, card] }, card, duplicate: false };
 }
 
+export function applyPatchCard(doc, id, patch) {
+  const current = normalizeDoc(doc);
+  const index = current.cards.findIndex((c) => c.id === id);
+  if (index === -1) return { error: 'Cartão não encontrado.', status: 404 };
+  if (!patch || typeof patch !== 'object') return { error: 'Payload inválido.' };
+  const updated = { ...current.cards[index] };
+  if (patch.name !== undefined) {
+    updated.name = String(patch.name).trim();
+    if (!updated.name) return { error: 'Informe o nome do cartão.' };
+    const clash = current.cards.find(
+      (c) => c.id !== id && String(c.name).trim().toLowerCase() === updated.name.toLowerCase(),
+    );
+    if (clash) return { error: 'Já existe um cartão com esse nome.' };
+  }
+  if (patch.limit !== undefined) {
+    updated.limit = roundMoney(patch.limit);
+    if (!(updated.limit > 0)) return { error: 'Informe um limite válido maior que zero.' };
+  }
+  const cards = [...current.cards];
+  cards[index] = updated;
+  return { doc: { ...current, cards }, card: updated };
+}
+
+// Exclui o cartão mantendo compras e pagamentos no histórico (igual ao app).
+export function applyDeleteCard(doc, id) {
+  const current = normalizeDoc(doc);
+  const removed = current.cards.find((c) => c.id === id);
+  if (!removed) return { error: 'Cartão não encontrado.', status: 404 };
+  return { doc: { ...current, cards: current.cards.filter((c) => c.id !== id) }, removed };
+}
+
+// Registra pagamento de fatura no formato do app:
+// { id, cardId, invoiceMonth: 'YYYY-MM', amount, date }
+export function applyCreatePayment(doc, input, { idGen = () => crypto.randomUUID() } = {}) {
+  const current = normalizeDoc(doc);
+  const card = current.cards.find((c) => c.id === input?.cardId);
+  if (!card) return { error: 'Cartão não encontrado.', status: 404 };
+  const amount = roundMoney(input?.amount);
+  if (!(amount > 0)) return { error: 'Informe um valor de pagamento válido.' };
+  const date = input?.date || todayStr();
+  if (!isValidDateString(date)) return { error: 'Data inválida (use YYYY-MM-DD).' };
+  const invoiceMonth = input?.invoiceMonth || date.slice(0, 7);
+  if (!/^\d{4}-\d{2}$/.test(invoiceMonth)) return { error: 'invoiceMonth inválido (use YYYY-MM).' };
+  const gross = current.transactions
+    .filter((t) => t.cardId === card.id && String(t.date).slice(0, 7) === invoiceMonth)
+    .reduce((sum, t) => sum + t.amount, 0);
+  const paid = current.payments
+    .filter((p) => p.cardId === card.id && p.invoiceMonth === invoiceMonth)
+    .reduce((sum, p) => sum + p.amount, 0);
+  const due = roundMoney(Math.max(0, gross - paid));
+  if (amount > due + 0.001) {
+    return { error: `O pagamento (R$ ${amount.toFixed(2)}) supera o saldo devedor da fatura ${invoiceMonth} (R$ ${due.toFixed(2)}).` };
+  }
+  const payment = { id: idGen(), cardId: card.id, invoiceMonth, amount, date };
+  return {
+    doc: { ...current, payments: [...current.payments, payment] },
+    payment,
+    dueAfter: roundMoney(due - amount),
+  };
+}
+
+export function listPayments(doc, { cardId } = {}) {
+  const { payments } = normalizeDoc(doc);
+  return payments
+    .filter((p) => !cardId || p.cardId === cardId)
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+}
+
+// Define o saldo inicial da conta (campo balance do documento).
+export function applySetBalance(doc, input) {
+  const current = normalizeDoc(doc);
+  const balance = Number(input?.balance);
+  if (!Number.isFinite(balance)) return { error: 'Informe um saldo válido.' };
+  const next = { ...current, balance: roundMoney(balance) };
+  return { doc: next, balance: next.balance };
+}
+
 export function listTransactions(doc, { from, to, category, type } = {}) {
   const { transactions } = normalizeDoc(doc);
   return transactions

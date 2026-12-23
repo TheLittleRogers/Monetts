@@ -9,6 +9,10 @@ import {
 } from '../api/_lib/auth.js';
 import {
   applyCreateCard,
+  applySetBalance,
+  applyPatchCard,
+  applyDeleteCard,
+  applyCreatePayment,
   applyCreateTransaction,
   applyDeleteTransaction,
   applyPatchTransaction,
@@ -158,4 +162,33 @@ test('applyCreateCard cria cartão e não duplica pelo nome', () => {
   assert.equal(again.doc.cards.length, 1);
   assert.ok(applyCreateCard(doc, { name: '', limit: 10 }).error);
   assert.ok(applyCreateCard(doc, { name: 'X', limit: 0 }).error);
+});
+
+test('cartão: editar, excluir mantendo histórico, pagamento de fatura e saldo', () => {
+  let doc = emptyDoc();
+  doc = applyCreateCard(doc, { name: 'V.A', limit: 380 }, { idGen: () => 'c1' }).doc;
+  doc = applyCreateTransaction(doc, {
+    description: 'Mercado', amount: 100, type: 'expense', category: 'Alimentação',
+    date: '2026-12-10', paymentMethod: 'card', cardId: 'c1',
+  }, { idGen: () => 't1' }).doc;
+
+  const patched = applyPatchCard(doc, 'c1', { limit: 500 });
+  assert.equal(patched.card.limit, 500);
+  assert.equal(applyPatchCard(doc, 'nada', { limit: 1 }).status, 404);
+  doc = patched.doc;
+
+  assert.ok(applyCreatePayment(doc, { cardId: 'c1', amount: 150, date: '2026-12-20' }).error);
+  const pay = applyCreatePayment(doc, { cardId: 'c1', amount: 40, date: '2026-12-20' }, { idGen: () => 'p1' });
+  assert.equal(pay.payment.invoiceMonth, '2026-12');
+  assert.equal(pay.dueAfter, 60);
+  doc = pay.doc;
+
+  const bal = applySetBalance(doc, { balance: 1234.567 });
+  assert.equal(bal.balance, 1234.57);
+  assert.ok(applySetBalance(doc, { balance: 'abc' }).error);
+
+  const removed = applyDeleteCard(doc, 'c1');
+  assert.equal(removed.doc.cards.length, 0);
+  assert.equal(removed.doc.transactions.length, 1);
+  assert.equal(removed.doc.payments.length, 1);
 });
