@@ -61,7 +61,7 @@ export function requireSession(req) {
 
 export function requireAgentKey(req) {
   requireEnv(['AGENT_API_KEY_HASH']);
-  const key = req.headers['x-api-key'];
+  const key = String(req.headers['x-api-key'] || '').trim();
   if (!verifySecret(key, process.env.AGENT_API_KEY_HASH)) {
     throw new HttpError(401, 'Chave de API inválida.');
   }
