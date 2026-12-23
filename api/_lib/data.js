@@ -74,16 +74,19 @@ export function validateTransactionInput(input, cards = []) {
   const date = input.date || todayStr();
   if (!isValidDateString(date)) return { error: 'Data deve estar no formato YYYY-MM-DD.' };
 
-  // Receita sempre entra na conta, como no App.jsx.
-  const paymentMethod = type === 'income' ? 'account' : input.paymentMethod === 'card' ? 'card' : 'account';
+  // Receita na conta, ou recarga de cartão benefício (paymentMethod 'card' + cardId).
+  const paymentMethod = input.paymentMethod === 'card' ? 'card' : 'account';
 
   let cardId;
   let installments = 1;
   if (paymentMethod === 'card') {
     const card = cards.find((c) => c.id === input.cardId);
     if (!card) return { error: 'Cartão não encontrado. Informe um cardId válido.' };
+    if (type === 'income' && card.type !== 'benefit') {
+      return { error: 'Receita em cartão só como recarga de cartão benefício.' };
+    }
     cardId = card.id;
-    installments = Number(input.installments || 1);
+    installments = card.type === 'benefit' || type === 'income' ? 1 : Number(input.installments || 1);
     if (!Number.isInteger(installments) || installments < 1 || installments > 24) {
       return { error: 'Parcelas devem ser um inteiro entre 1 e 24.' };
     }
@@ -124,6 +127,10 @@ export function buildTransactions(value, idGen = () => crypto.randomUUID()) {
       installment: i + 1,
       installments,
     }));
+  }
+  if (type === 'income' && paymentMethod === 'card') {
+    // Recarga de cartão benefício: entra no saldo do vale, não na conta.
+    return [{ id: idGen(), description, amount, type, category, date, paymentMethod: 'card', cardId }];
   }
   return [{ id: idGen(), description, amount, type, category, date, paymentMethod: 'account' }];
 }
@@ -205,6 +212,7 @@ export function applyCreateCard(doc, input, { idGen = () => crypto.randomUUID() 
   const limit = roundMoney(input?.limit);
   if (!name) return { error: 'Informe o nome do cartão.' };
   if (!(limit > 0)) return { error: 'Informe um limite válido maior que zero.' };
+  const cardType = input?.type === 'benefit' ? 'benefit' : 'credit';
   const closingDay = input?.closingDay === undefined ? undefined : validDay(input.closingDay);
   const dueDay = input?.dueDay === undefined ? undefined : validDay(input.dueDay);
   if (closingDay === null || dueDay === null) {
@@ -216,8 +224,12 @@ export function applyCreateCard(doc, input, { idGen = () => crypto.randomUUID() 
   if (existing) return { doc: current, card: existing, duplicate: true };
   const card = {
     id: idGen(), name, limit,
+    ...(cardType === 'benefit' ? { type: 'benefit' } : {}),
     ...(closingDay ? { closingDay } : {}),
     ...(dueDay ? { dueDay } : {}),
+    ...(input?.rechargeAmount !== undefined ? { rechargeAmount: roundMoney(input.rechargeAmount) } : {}),
+    ...(input?.rechargeDay !== undefined && validDay(input.rechargeDay) ? { rechargeDay: validDay(input.rechargeDay) } : {}),
+    ...(input?.balance !== undefined ? { balance: roundMoney(input.balance) } : {}),
   };
   return { doc: { ...current, cards: [...current.cards, card] }, card, duplicate: false };
 }
@@ -239,6 +251,27 @@ export function applyPatchCard(doc, id, patch) {
   if (patch.limit !== undefined) {
     updated.limit = roundMoney(patch.limit);
     if (!(updated.limit > 0)) return { error: 'Informe um limite válido maior que zero.' };
+  }
+  if (patch.type !== undefined) {
+    if (patch.type === 'benefit') updated.type = 'benefit';
+    else if (patch.type === 'credit') delete updated.type;
+    else return { error: 'Tipo de cartão deve ser "credit" ou "benefit".' };
+  }
+  for (const field of ['rechargeAmount', 'balance']) {
+    if (patch[field] !== undefined) {
+      if (patch[field] === null) { delete updated[field]; continue; }
+      const value = Number(patch[field]);
+      if (!Number.isFinite(value) || value < 0) return { error: `Valor inválido para ${field}.` };
+      updated[field] = roundMoney(value);
+    }
+  }
+  if (patch.rechargeDay !== undefined) {
+    if (patch.rechargeDay === null) delete updated.rechargeDay;
+    else {
+      const day = validDay(patch.rechargeDay);
+      if (day === null) return { error: 'Dia de recarga deve ser um inteiro entre 1 e 31.' };
+      updated.rechargeDay = day;
+    }
   }
   for (const field of ['closingDay', 'dueDay']) {
     if (patch[field] !== undefined) {
@@ -318,7 +351,22 @@ export function listTransactions(doc, { from, to, category, type } = {}) {
 export function cardsSummary(doc) {
   const { cards, transactions, payments } = normalizeDoc(doc);
   return cards.map((card) => {
-    const gross = transactions.filter((t) => t.cardId === card.id).reduce((s, t) => s + t.amount, 0);
+    if (card.type === 'benefit') {
+      const recharged = transactions
+        .filter((t) => t.cardId === card.id && t.type === 'income')
+        .reduce((sum, t) => sum + t.amount, 0);
+      const spent = transactions
+        .filter((t) => t.cardId === card.id && t.type === 'expense')
+        .reduce((sum, t) => sum + t.amount, 0);
+      const balance = roundMoney((Number(card.balance) || 0) + recharged - spent);
+      return {
+        id: card.id, name: card.name, type: 'benefit', limit: roundMoney(card.limit),
+        balance, open: 0, available: balance,
+        ...(card.rechargeAmount !== undefined ? { rechargeAmount: card.rechargeAmount } : {}),
+        ...(card.rechargeDay ? { rechargeDay: card.rechargeDay } : {}),
+      };
+    }
+    const gross = transactions.filter((t) => t.cardId === card.id && t.type === 'expense').reduce((s, t) => s + t.amount, 0);
     const paid = payments.filter((p) => p.cardId === card.id).reduce((s, p) => s + p.amount, 0);
     const open = Math.max(0, gross - paid);
     const used = Math.min(card.limit, open);
@@ -338,21 +386,23 @@ export function cardsSummary(doc) {
 export function summarize(doc, month = todayStr().slice(0, 7), today = todayStr()) {
   const { balance, cards, transactions: tx, payments } = normalizeDoc(doc);
   const monthTx = tx.filter((t) => t.date?.slice(0, 7) === month);
-  const income = monthTx.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount, 0);
+  const income = monthTx.filter((t) => t.type === 'income' && t.paymentMethod !== 'card').reduce((s, t) => s + t.amount, 0);
   const expenses = monthTx.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
   const accountBalance =
     balance +
     tx
       .filter((t) => t.date <= today)
-      .reduce((s, t) => s + (t.type === 'income' ? t.amount : t.type === 'expense' && t.paymentMethod === 'account' ? -t.amount : 0), 0) -
+      .reduce((s, t) => s + (t.type === 'income' && t.paymentMethod !== 'card' ? t.amount : t.type === 'expense' && t.paymentMethod === 'account' ? -t.amount : 0), 0) -
     payments.filter((p) => p.date <= today).reduce((s, p) => s + p.amount, 0);
   const projectedBalance =
     accountBalance -
     tx.filter((t) => t.type === 'expense' && t.paymentMethod === 'account' && t.date > today).reduce((s, t) => s + t.amount, 0);
-  const totalDebt = cards.reduce(
+  const totalDebt = cards
+    .filter((c) => c.type !== 'benefit')
+    .reduce(
     (s, c) =>
       s +
-      tx.filter((t) => t.cardId === c.id).reduce((a, t) => a + t.amount, 0) -
+      tx.filter((t) => t.cardId === c.id && t.type === 'expense').reduce((a, t) => a + t.amount, 0) -
       payments.filter((p) => p.cardId === c.id).reduce((a, p) => a + p.amount, 0),
     0,
   );

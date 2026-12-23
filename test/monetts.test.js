@@ -116,9 +116,9 @@ test('validação de payload rejeita entradas inválidas', () => {
   assert.ok(validateTransactionInput({ description: 'X', amount: 10, type: 'expense', date: '2026-02-30' }, cards).error);
   assert.ok(validateTransactionInput({ description: 'X', amount: 10, type: 'expense', paymentMethod: 'card', cardId: 'nao-existe' }, cards).error);
   assert.ok(validateTransactionInput({ description: 'X', amount: 10, type: 'expense', paymentMethod: 'card', cardId: 'card1', installments: 25 }, cards).error);
-  // receita ignora cartão e entra na conta
+  // receita em cartão de crédito é rejeitada (só recarga de benefício)
   const income = validateTransactionInput({ description: 'Salário', amount: 100, type: 'income', paymentMethod: 'card', cardId: 'card1' }, cards);
-  assert.equal(income.value.paymentMethod, 'account');
+  assert.ok(income.error);
 });
 
 test('validateDoc exige as três listas', () => {
@@ -209,4 +209,27 @@ test('cartão guarda dia de fechamento e vencimento', () => {
   assert.equal(patched.card.closingDay, 4);
   assert.ok(applyPatchCard(doc, 'c9', { closingDay: 32 }).error);
   assert.ok(applyCreateCard(doc, { name: 'X', limit: 10, dueDay: 0 }).error);
+});
+
+test('cartão benefício: saldo acumula, recarga não vira receita da conta nem dívida', () => {
+  let doc = { ...emptyDoc(), balance: 110 };
+  doc = applyCreateCard(doc, {
+    name: 'V.A', limit: 380, type: 'benefit', rechargeAmount: 380, rechargeDay: 1, balance: 380,
+  }, { idGen: () => 'va' }).doc;
+  doc = applyCreateTransaction(doc, {
+    description: 'Mercado', amount: 100, type: 'expense', category: 'Alimentação',
+    date: '2026-12-10', paymentMethod: 'card', cardId: 'va', installments: 3,
+  }, { idGen: () => 't9' }).doc;
+  assert.equal(doc.transactions.length, 1); // benefício não parcela
+  doc = applyCreateTransaction(doc, {
+    description: 'Recarga V.A', amount: 380, type: 'income', category: 'Benefício',
+    date: '2027-01-01', paymentMethod: 'card', cardId: 'va',
+  }, { idGen: () => 't10' }).doc;
+  const summary = summarize(doc, '2026-12', '2026-12-23');
+  assert.equal(summary.accountBalance, 110);
+  assert.equal(summary.income, 0);
+  assert.equal(summary.expenses, 100);
+  assert.equal(summary.totalDebt, 0);
+  const va = summary.cards.find((c) => c.id === 'va');
+  assert.equal(va.balance, 660); // 380 - 100 + 380 de recarga, acumulando
 });
