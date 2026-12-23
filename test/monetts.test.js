@@ -8,6 +8,7 @@ import {
   verifySessionToken,
 } from '../api/_lib/auth.js';
 import {
+  applyCreateCard,
   applyCreateTransaction,
   applyDeleteTransaction,
   applyPatchTransaction,
@@ -145,4 +146,16 @@ test('listTransactions filtra e ordena desc', () => {
   assert.deepEqual(listTransactions(doc, { type: 'income' }).map((t) => t.id), ['t1']);
   assert.deepEqual(listTransactions(doc, { from: '2026-12-01', to: '2026-12-31' }).map((t) => t.id), ['t3', 't2', 't1']);
   assert.deepEqual(listTransactions(doc, { category: 'Compras' }).map((t) => t.id), ['t4', 't3']);
+});
+
+test('applyCreateCard cria cartão e não duplica pelo nome', () => {
+  const doc = emptyDoc();
+  const created = applyCreateCard(doc, { name: 'V.A', limit: 380 }, { idGen: () => 'c1' });
+  assert.deepEqual(created.card, { id: 'c1', name: 'V.A', limit: 380 });
+  assert.equal(created.duplicate, false);
+  const again = applyCreateCard(created.doc, { name: 'v.a', limit: 500 });
+  assert.equal(again.duplicate, true);
+  assert.equal(again.doc.cards.length, 1);
+  assert.ok(applyCreateCard(doc, { name: '', limit: 10 }).error);
+  assert.ok(applyCreateCard(doc, { name: 'X', limit: 0 }).error);
 });

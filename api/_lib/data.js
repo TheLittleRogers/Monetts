@@ -192,6 +192,22 @@ export function applyDeleteTransaction(doc, id) {
   };
 }
 
+// Cria um cartão { id, name, limit } no mesmo formato do app.
+// Se já existir cartão com o mesmo nome, devolve o existente sem duplicar.
+export function applyCreateCard(doc, input, { idGen = () => crypto.randomUUID() } = {}) {
+  const current = normalizeDoc(doc);
+  const name = String(input?.name || '').trim();
+  const limit = roundMoney(input?.limit);
+  if (!name) return { error: 'Informe o nome do cartão.' };
+  if (!(limit > 0)) return { error: 'Informe um limite válido maior que zero.' };
+  const existing = current.cards.find(
+    (c) => String(c.name).trim().toLowerCase() === name.toLowerCase(),
+  );
+  if (existing) return { doc: current, card: existing, duplicate: true };
+  const card = { id: idGen(), name, limit };
+  return { doc: { ...current, cards: [...current.cards, card] }, card, duplicate: false };
+}
+
 export function listTransactions(doc, { from, to, category, type } = {}) {
   const { transactions } = normalizeDoc(doc);
   return transactions
