@@ -477,6 +477,11 @@ function validateRecurringInput(input, cards, partial = false) {
     }
   }
   if (input?.active !== undefined) value.active = Boolean(input.active);
+  if (input?.startMonth !== undefined) {
+    if (input.startMonth === null || input.startMonth === '') value.startMonth = null;
+    else if (/^\d{4}-\d{2}$/.test(input.startMonth)) value.startMonth = input.startMonth;
+    else return { error: 'Mês de início deve estar no formato YYYY-MM.' };
+  }
   if (input?.endMonth !== undefined) {
     if (input.endMonth === null || input.endMonth === '') value.endMonth = null;
     else if (/^\d{4}-\d{2}$/.test(input.endMonth)) value.endMonth = input.endMonth;
@@ -495,6 +500,7 @@ export function applyCreateRecurringBill(doc, input, { idGen = () => crypto.rand
   if (duplicate) return { doc: current, bill: duplicate, duplicate: true };
   const bill = { id: idGen(), active: true, ...value };
   if (!bill.endMonth) delete bill.endMonth;
+  if (!bill.startMonth) delete bill.startMonth;
   return { doc: { ...current, recurringBills: [...current.recurringBills, bill] }, bill, duplicate: false };
 }
 
@@ -507,6 +513,7 @@ export function applyPatchRecurringBill(doc, id, patch) {
   const updated = { ...bill, ...value };
   if (updated.paymentMethod === 'account') delete updated.cardId;
   if (!updated.endMonth) delete updated.endMonth;
+  if (!updated.startMonth) delete updated.startMonth;
   return {
     doc: { ...current, recurringBills: current.recurringBills.map((b) => (b.id === id ? updated : b)) },
     bill: updated,
@@ -534,7 +541,7 @@ export function listUpcomingBills(doc, today = todayStr()) {
       const paidMonths = new Set(
         transactions.filter((t) => t.recurringBillId === bill.id).map((t) => t.recurringMonth),
       );
-      let month = currentMonth;
+      let month = bill.startMonth && bill.startMonth > currentMonth ? bill.startMonth : currentMonth;
       while (paidMonths.has(month)) month = shiftMonth(month, 1);
       if (bill.endMonth && month > bill.endMonth) return null;
       const dueDate = dueDateForMonth(month, bill.dueDay);

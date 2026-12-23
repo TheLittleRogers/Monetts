@@ -9,7 +9,7 @@ const seed = { balance: 0, cards: [], transactions: [], payments: [], recurringB
 
 const dueDateForMonth = (month,dueDay) => { const [y,m]=month.split('-').map(Number); const last=new Date(y,m,0).getDate(); return `${month}-${String(Math.min(dueDay,last)).padStart(2,'0')}`; };
 const shiftMonthKey = (month,n) => { const [y,m]=month.split('-').map(Number); const d=new Date(y,m-1+n,1); return monthKey(d); };
-const upcomingBillsOf = (bills,tx) => (bills||[]).filter(b=>b.active!==false).map(bill=>{ const paid=new Set(tx.filter(t=>t.recurringBillId===bill.id).map(t=>t.recurringMonth)); let month=monthKey(new Date()); while(paid.has(month)) month=shiftMonthKey(month,1); if(bill.endMonth&&month>bill.endMonth) return null; const dueDate=dueDateForMonth(month,bill.dueDay); return {...bill,month,dueDate,overdue:dueDate<today()}; }).filter(Boolean).sort((a,b)=>a.dueDate.localeCompare(b.dueDate));
+const upcomingBillsOf = (bills,tx) => (bills||[]).filter(b=>b.active!==false).map(bill=>{ const paid=new Set(tx.filter(t=>t.recurringBillId===bill.id).map(t=>t.recurringMonth)); let month=bill.startMonth&&bill.startMonth>monthKey(new Date())?bill.startMonth:monthKey(new Date()); while(paid.has(month)) month=shiftMonthKey(month,1); if(bill.endMonth&&month>bill.endMonth) return null; const dueDate=dueDateForMonth(month,bill.dueDay); return {...bill,month,dueDate,overdue:dueDate<today()}; }).filter(Boolean).sort((a,b)=>a.dueDate.localeCompare(b.dueDate));
 const fmtDate = iso => iso.split('-').reverse().join('/');
 function loadData(){ try { return { ...seed, ...JSON.parse(localStorage.getItem('monetts-v1') || '{}') }; } catch { return seed; } }
 const hasItems = d => (d.cards?.length || 0) + (d.transactions?.length || 0) + (d.payments?.length || 0) > 0;
