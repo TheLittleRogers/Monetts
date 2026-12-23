@@ -43,8 +43,11 @@ async function supabaseFetch(path, options = {}) {
     throw new HttpError(502, 'Não foi possível falar com o banco de dados.');
   }
   if (!response.ok) {
-    // Nunca ecoar corpo/headers da resposta do Supabase (podem conter detalhes internos).
-    throw new HttpError(502, `Banco de dados respondeu com erro (${response.status}).`);
+    // Só o código/mensagem do PostgREST (sem headers nem chaves) pra diagnóstico.
+    const detail = await response.json().catch(() => null);
+    const code = detail?.code ? ` ${detail.code}` : '';
+    const message = detail?.message ? `: ${String(detail.message).slice(0, 160)}` : '';
+    throw new HttpError(502, `Banco de dados respondeu com erro (${response.status}${code})${message}`);
   }
   return response;
 }
