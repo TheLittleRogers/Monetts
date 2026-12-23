@@ -1,7 +1,7 @@
 // Lógica pura do documento do Monetts (sem rede), espelhando as regras do src/App.jsx.
 // Documento: { balance, theme, cards[], transactions[], payments[], _agentKeys? }
 
-export const emptyDoc = () => ({ balance: 0, cards: [], transactions: [], payments: [], theme: 'dark' });
+export const emptyDoc = () => ({ balance: 0, cards: [], transactions: [], payments: [], recurringBills: [], theme: 'dark' });
 
 export const roundMoney = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -28,6 +28,7 @@ export function normalizeDoc(doc) {
     cards: Array.isArray(base.cards) ? base.cards : [],
     transactions: Array.isArray(base.transactions) ? base.transactions : [],
     payments: Array.isArray(base.payments) ? base.payments : [],
+    recurringBills: Array.isArray(base.recurringBills) ? base.recurringBills : [],
     ...(Array.isArray(base._agentKeys) ? { _agentKeys: base._agentKeys } : {}),
   };
 }
@@ -40,7 +41,7 @@ export function publicDoc(doc) {
 
 export function docIsEmpty(doc) {
   const d = normalizeDoc(doc);
-  return d.cards.length === 0 && d.transactions.length === 0 && d.payments.length === 0;
+  return d.cards.length === 0 && d.transactions.length === 0 && d.payments.length === 0 && d.recurringBills.length === 0;
 }
 
 // Mesmo cálculo de addMonths do App.jsx.
@@ -385,6 +386,7 @@ export function cardsSummary(doc) {
 // Resumo espelhando as fórmulas do dashboard do App.jsx.
 export function summarize(doc, month = todayStr().slice(0, 7), today = todayStr()) {
   const { balance, cards, transactions: tx, payments } = normalizeDoc(doc);
+  const upcomingBills = listUpcomingBills(doc, today);
   const monthTx = tx.filter((t) => t.date?.slice(0, 7) === month);
   const income = monthTx.filter((t) => t.type === 'income' && t.paymentMethod !== 'card').reduce((s, t) => s + t.amount, 0);
   const expenses = monthTx.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
@@ -394,9 +396,13 @@ export function summarize(doc, month = todayStr().slice(0, 7), today = todayStr(
       .filter((t) => t.date <= today)
       .reduce((s, t) => s + (t.type === 'income' && t.paymentMethod !== 'card' ? t.amount : t.type === 'expense' && t.paymentMethod === 'account' ? -t.amount : 0), 0) -
     payments.filter((p) => p.date <= today).reduce((s, p) => s + p.amount, 0);
+  const horizon = addDays(today, 31);
   const projectedBalance =
     accountBalance -
-    tx.filter((t) => t.type === 'expense' && t.paymentMethod === 'account' && t.date > today).reduce((s, t) => s + t.amount, 0);
+    tx.filter((t) => t.type === 'expense' && t.paymentMethod === 'account' && t.date > today).reduce((s, t) => s + t.amount, 0) -
+    upcomingBills
+      .filter((b) => b.paymentMethod === 'account' && b.dueDate <= horizon)
+      .reduce((s, b) => s + b.amount, 0);
   const totalDebt = cards
     .filter((c) => c.type !== 'benefit')
     .reduce(
@@ -415,5 +421,161 @@ export function summarize(doc, month = todayStr().slice(0, 7), today = todayStr(
     result: roundMoney(income - expenses),
     totalDebt: roundMoney(totalDebt),
     cards: cardsSummary(doc),
+    upcomingBills,
+  };
+}
+
+// ---------- Contas fixas (gastos futuros recorrentes) ----------
+// Conta fixa: { id, description, amount, category, dueDay, paymentMethod, cardId?, active }
+// Marcar como paga cria uma despesa com recurringBillId + recurringMonth ('YYYY-MM'),
+// o que impede pagar o mesmo mês duas vezes e alimenta o cálculo de próximo vencimento.
+
+export function addDays(date, n) {
+  const d = new Date(`${date}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+function dueDateForMonth(month, dueDay) {
+  const [y, m] = month.split('-').map(Number);
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return `${month}-${String(Math.min(dueDay, last)).padStart(2, '0')}`;
+}
+
+function shiftMonth(month, n) {
+  const [y, m] = month.split('-').map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + n, 1));
+  return d.toISOString().slice(0, 7);
+}
+
+function validateRecurringInput(input, cards, partial = false) {
+  const value = {};
+  if (!partial || input.description !== undefined) {
+    const description = typeof input?.description === 'string' ? input.description.trim() : '';
+    if (!description) return { error: 'Informe a descrição da conta fixa.' };
+    value.description = description.slice(0, 200);
+  }
+  if (!partial || input.amount !== undefined) {
+    const amount = Number(input?.amount);
+    if (!Number.isFinite(amount) || amount <= 0) return { error: 'Informe um valor válido maior que zero.' };
+    value.amount = roundMoney(amount);
+  }
+  if (!partial || input.dueDay !== undefined) {
+    const dueDay = validDay(input?.dueDay);
+    if (dueDay === null) return { error: 'Dia de vencimento deve ser um inteiro entre 1 e 31.' };
+    value.dueDay = dueDay;
+  }
+  if (input?.category !== undefined) {
+    value.category = typeof input.category === 'string' && input.category.trim() ? input.category.trim() : 'Outros';
+  } else if (!partial) value.category = 'Outros';
+  if (!partial || input.paymentMethod !== undefined || input.cardId !== undefined) {
+    value.paymentMethod = input?.paymentMethod === 'card' ? 'card' : 'account';
+    if (value.paymentMethod === 'card') {
+      const card = cards.find((c) => c.id === input.cardId);
+      if (!card) return { error: 'Cartão não encontrado. Informe um cardId válido.' };
+      value.cardId = card.id;
+    }
+  }
+  if (input?.active !== undefined) value.active = Boolean(input.active);
+  return { value };
+}
+
+export function applyCreateRecurringBill(doc, input, { idGen = () => crypto.randomUUID() } = {}) {
+  const current = normalizeDoc(doc);
+  const { value, error } = validateRecurringInput(input, current.cards);
+  if (error) return { error };
+  const duplicate = current.recurringBills.find(
+    (b) => b.description.toLowerCase() === value.description.toLowerCase() && b.dueDay === value.dueDay,
+  );
+  if (duplicate) return { doc: current, bill: duplicate, duplicate: true };
+  const bill = { id: idGen(), active: true, ...value };
+  return { doc: { ...current, recurringBills: [...current.recurringBills, bill] }, bill, duplicate: false };
+}
+
+export function applyPatchRecurringBill(doc, id, patch) {
+  const current = normalizeDoc(doc);
+  const bill = current.recurringBills.find((b) => b.id === id);
+  if (!bill) return { error: 'Conta fixa não encontrada.', status: 404 };
+  const { value, error } = validateRecurringInput(patch || {}, current.cards, true);
+  if (error) return { error };
+  const updated = { ...bill, ...value };
+  if (updated.paymentMethod === 'account') delete updated.cardId;
+  return {
+    doc: { ...current, recurringBills: current.recurringBills.map((b) => (b.id === id ? updated : b)) },
+    bill: updated,
+  };
+}
+
+export function applyDeleteRecurringBill(doc, id) {
+  const current = normalizeDoc(doc);
+  const bill = current.recurringBills.find((b) => b.id === id);
+  if (!bill) return { error: 'Conta fixa não encontrada.', status: 404 };
+  return {
+    doc: { ...current, recurringBills: current.recurringBills.filter((b) => b.id !== id) },
+    removed: bill,
+  };
+}
+
+// Próximo vencimento não pago de cada conta fixa ativa, ordenado por data.
+// Se o mês corrente já foi pago, mostra o mês seguinte; se venceu e não pagou, mostra atrasada.
+export function listUpcomingBills(doc, today = todayStr()) {
+  const { recurringBills, transactions } = normalizeDoc(doc);
+  const currentMonth = today.slice(0, 7);
+  return recurringBills
+    .filter((b) => b.active !== false)
+    .map((bill) => {
+      const paidMonths = new Set(
+        transactions.filter((t) => t.recurringBillId === bill.id).map((t) => t.recurringMonth),
+      );
+      let month = currentMonth;
+      while (paidMonths.has(month)) month = shiftMonth(month, 1);
+      const dueDate = dueDateForMonth(month, bill.dueDay);
+      return {
+        id: bill.id,
+        description: bill.description,
+        amount: roundMoney(bill.amount),
+        category: bill.category || 'Outros',
+        dueDay: bill.dueDay,
+        dueDate,
+        month,
+        overdue: dueDate < today,
+        paymentMethod: bill.paymentMethod === 'card' ? 'card' : 'account',
+        ...(bill.cardId ? { cardId: bill.cardId } : {}),
+      };
+    })
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+}
+
+// Marca a conta fixa como paga num mês: cria a despesa correspondente (sem duplicar).
+export function applyPayRecurringBill(doc, input, { idGen = () => crypto.randomUUID(), today = todayStr() } = {}) {
+  const current = normalizeDoc(doc);
+  const bill = current.recurringBills.find((b) => b.id === input?.id);
+  if (!bill) return { error: 'Conta fixa não encontrada.', status: 404 };
+  const month = input?.month || listUpcomingBills(current, today).find((b) => b.id === bill.id)?.month || today.slice(0, 7);
+  if (!/^\d{4}-\d{2}$/.test(month)) return { error: 'Mês inválido (use YYYY-MM).' };
+  const existing = current.transactions.find(
+    (t) => t.recurringBillId === bill.id && t.recurringMonth === month,
+  );
+  if (existing) return { doc: current, transaction: existing, duplicate: true };
+  const amount = input?.amount !== undefined ? roundMoney(input.amount) : roundMoney(bill.amount);
+  if (!(amount > 0)) return { error: 'Informe um valor válido maior que zero.' };
+  const date = input?.date || today;
+  if (!isValidDateString(date)) return { error: 'Data inválida (use YYYY-MM-DD).' };
+  const transaction = {
+    id: idGen(),
+    description: bill.description,
+    amount,
+    type: 'expense',
+    category: bill.category || 'Outros',
+    date,
+    paymentMethod: bill.paymentMethod === 'card' ? 'card' : 'account',
+    ...(bill.paymentMethod === 'card' && bill.cardId ? { cardId: bill.cardId } : {}),
+    recurringBillId: bill.id,
+    recurringMonth: month,
+  };
+  return {
+    doc: { ...current, transactions: [...current.transactions, transaction] },
+    transaction,
+    duplicate: false,
   };
 }

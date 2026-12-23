@@ -14,6 +14,9 @@ import {
   applyDeleteCard,
   applyCreatePayment,
   applyCreateTransaction,
+  applyCreateRecurringBill,
+  applyPayRecurringBill,
+  listUpcomingBills,
   applyDeleteTransaction,
   applyPatchTransaction,
   emptyDoc,
@@ -232,4 +235,29 @@ test('cartão benefício: saldo acumula, recarga não vira receita da conta nem 
   assert.equal(summary.totalDebt, 0);
   const va = summary.cards.find((c) => c.id === 'va');
   assert.equal(va.balance, 660); // 380 - 100 + 380 de recarga, acumulando
+});
+
+test('contas fixas: próximo vencimento, pagar sem duplicar e projetado', () => {
+  let doc = { ...emptyDoc(), balance: 2000 };
+  doc = applyCreateRecurringBill(doc, {
+    description: 'Aluguel', amount: 1200, category: 'Moradia', dueDay: 10, paymentMethod: 'account',
+  }, { idGen: () => 'rent' }).doc;
+  doc = applyCreateRecurringBill(doc, {
+    description: 'Internet', amount: 100, category: 'Moradia', dueDay: 31, paymentMethod: 'account',
+  }, { idGen: () => 'net' }).doc;
+  assert.equal(applyCreateRecurringBill(doc, { description: 'Aluguel', amount: 1, dueDay: 10 }).duplicate, true);
+  let upcoming = listUpcomingBills(doc, '2026-12-23');
+  assert.deepEqual(upcoming.map((b) => [b.description, b.dueDate, b.overdue]), [
+    ['Aluguel', '2026-12-10', true],
+    ['Internet', '2026-12-31', false],
+  ]);
+  const summary = summarize(doc, '2026-12', '2026-12-23');
+  assert.equal(summary.projectedBalance, 700); // 2000 - 1200 - 100
+  const paid = applyPayRecurringBill(doc, { id: 'rent' }, { idGen: () => 'p1', today: '2026-12-23' });
+  assert.equal(paid.transaction.recurringMonth, '2026-12');
+  doc = paid.doc;
+  assert.equal(applyPayRecurringBill(doc, { id: 'rent', month: '2026-12' }).duplicate, true);
+  upcoming = listUpcomingBills(doc, '2026-12-23');
+  assert.equal(upcoming.find((b) => b.id === 'rent').dueDate, '2027-01-10');
+  assert.equal(summarize(doc, '2026-12', '2026-12-23').accountBalance, 800);
 });
