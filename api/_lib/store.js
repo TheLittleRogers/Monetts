@@ -30,7 +30,11 @@ async function supabaseFetch(path, options = {}) {
       ...options,
       headers: {
         apikey: key,
-        Authorization: `Bearer ${key}`,
+        // Chaves novas do Supabase (sb_secret_...) vão só no header apikey.
+        // Mandá-las como Bearer faz o PostgREST tratar a chamada como anon
+        // e o RLS bloqueia leitura/escrita. Só JWT (service_role legado)
+        // vai também como Authorization.
+        ...(key.split('.').length === 3 ? { Authorization: `Bearer ${key}` } : {}),
         'Content-Type': 'application/json',
         ...(options.headers || {}),
       },
