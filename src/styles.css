@@ -40,3 +40,14 @@
 .login-error{color:var(--red);font-size:12px;margin:0}
 .private-note{display:flex;align-items:center;gap:6px}
 .private-note svg{flex:0 0 auto;color:var(--accent2)}
+
+
+/* Cartão tocável + movimentações filtradas e agrupadas por data */
+.credit-card{cursor:pointer;transition:border-color .15s}
+.credit-card:hover{border-color:var(--accent)}
+.panel-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.card-filter-summary{display:flex;flex-wrap:wrap;gap:8px 22px;background:var(--surface2);border-radius:11px;padding:12px 14px;margin-bottom:6px;font-size:12px;color:var(--muted)}
+.card-filter-summary b{font-size:13px}
+.tx-date-head{display:flex;justify-content:space-between;align-items:center;padding:16px 0 2px;font-size:11px;font-weight:700;letter-spacing:.4px;color:var(--muted);text-transform:uppercase}
+.tx-date-head b{font-size:11px}
+.tx-list>div:first-child .tx-date-head{padding-top:2px}
