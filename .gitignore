@@ -4,3 +4,5 @@ dist/
 .env.*
 !.env.example
 .vercel/
+# Ícones PNG gerados no build por scripts/generate-icons.mjs
+public/*.png
