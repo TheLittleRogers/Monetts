@@ -57,6 +57,25 @@ export function addMonths(date, n) {
 
 const todayStr = () => new Date().toISOString().slice(0, 10);
 
+
+// Fatura de uma compra: o mês da fatura é o mês do VENCIMENTO.
+// Compra depois do dia de fechamento cai na fatura seguinte; se o vencimento
+// é em dia menor/igual ao fechamento (ex.: fecha 25, vence 5), vence no mês
+// seguinte ao fechamento. Sem fechamento/vencimento cadastrados, vale o mês
+// da própria compra (comportamento antigo).
+export function invoiceOf(card, date) {
+  const month = String(date).slice(0, 7);
+  if (!card?.closingDay || !card?.dueDay) return { month, closingDate: null, dueDate: card?.dueDay ? dueDateForMonth(month, card.dueDay) : null };
+  const day = Number(String(date).slice(8, 10));
+  const closingMonth = day > card.closingDay ? shiftMonth(month, 1) : month;
+  const invoiceMonth = card.dueDay > card.closingDay ? closingMonth : shiftMonth(closingMonth, 1);
+  return {
+    month: invoiceMonth,
+    closingDate: dueDateForMonth(closingMonth, card.closingDay),
+    dueDate: dueDateForMonth(invoiceMonth, card.dueDay),
+  };
+}
+
 // Valida e normaliza o payload de criação de movimentação.
 // Retorna { value } ou { error }.
 export function validateTransactionInput(input, cards = []) {
@@ -308,7 +327,7 @@ export function applyCreatePayment(doc, input, { idGen = () => crypto.randomUUID
   const invoiceMonth = input?.invoiceMonth || date.slice(0, 7);
   if (!/^\d{4}-\d{2}$/.test(invoiceMonth)) return { error: 'invoiceMonth inválido (use YYYY-MM).' };
   const gross = current.transactions
-    .filter((t) => t.cardId === card.id && String(t.date).slice(0, 7) === invoiceMonth)
+    .filter((t) => t.cardId === card.id && t.type === 'expense' && invoiceOf(card, t.date).month === invoiceMonth)
     .reduce((sum, t) => sum + t.amount, 0);
   const paid = current.payments
     .filter((p) => p.cardId === card.id && p.invoiceMonth === invoiceMonth)

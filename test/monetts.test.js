@@ -25,6 +25,7 @@ import {
   publicDoc,
   validateDoc,
   validateTransactionInput,
+  invoiceOf,
 } from '../api/_lib/data.js';
 
 const sampleDoc = () => ({
@@ -270,4 +271,30 @@ test('conta fixa com último mês some dos vencimentos depois dele', () => {
   assert.equal(listUpcomingBills(doc, '2027-02-01')[0].dueDate, '2027-02-15');
   doc = applyPayRecurringBill(doc, { id: 'hab', month: '2027-02' }, { today: '2027-02-15' }).doc;
   assert.equal(listUpcomingBills(doc, '2027-02-16').length, 0);
+});
+
+test('fatura: mês é o do vencimento, respeitando fechamento (parcelas futuras incluídas)', () => {
+  const nubank = { closingDay: 21, dueDay: 28 };
+  assert.equal(invoiceOf(nubank, '2026-12-20').month, '2026-12'); // antes de fechar
+  assert.equal(invoiceOf(nubank, '2026-12-23').month, '2027-01'); // depois de fechar -> próxima
+  assert.equal(invoiceOf(nubank, '2027-01-23').month, '2027-02'); // parcela 2/2
+  assert.equal(invoiceOf(nubank, '2026-12-23').dueDate, '2027-01-28');
+  const atacadao = { closingDay: 25, dueDay: 5 }; // vence no mês seguinte ao fechamento
+  assert.equal(invoiceOf(atacadao, '2026-11-28').month, '2027-01');
+  assert.equal(invoiceOf(atacadao, '2026-12-21').month, '2027-01');
+  assert.equal(invoiceOf(atacadao, '2026-12-21').dueDate, '2027-01-05');
+  const itau = { closingDay: 4, dueDay: 11 };
+  assert.equal(invoiceOf(itau, '2026-12-23').month, '2027-01');
+  assert.equal(invoiceOf({}, '2026-12-23').month, '2026-12'); // sem dias cadastrados
+
+  // Pagamento valida contra a fatura certa (mês do vencimento), não o mês da compra.
+  let doc = emptyDoc();
+  doc = applyCreateCard(doc, { name: 'Nubank', limit: 800, closingDay: 21, dueDay: 28 }, { idGen: () => 'nb' }).doc;
+  doc = applyCreateTransaction(doc, {
+    description: 'Loja', amount: 305, type: 'expense', category: 'Vestuário',
+    date: '2026-12-23', paymentMethod: 'card', cardId: 'nb', installments: 2,
+  }).doc;
+  assert.ok(applyCreatePayment(doc, { cardId: 'nb', amount: 152.5, invoiceMonth: '2026-12', date: '2026-12-28' }).error);
+  const pay = applyCreatePayment(doc, { cardId: 'nb', amount: 152.5, invoiceMonth: '2027-01', date: '2027-01-28' });
+  assert.equal(pay.dueAfter, 0);
 });
