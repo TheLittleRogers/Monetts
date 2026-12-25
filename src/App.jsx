@@ -490,7 +490,7 @@ export default function App(){
     {page==='reports'&&<ReportsPage data={data} cards={cards} month={month} setMonth={setMonth}/>}
     {page==='goals'&&<GoalsPage data={data} onNew={()=>{setEditingGoal(null);setModal('goal');}} onEdit={goal=>{setEditingGoal(goal);setModal('goal');}} onMove={(goal,type)=>setMovingGoal({goal,type})} onDelete={deleteGoal}/>}
     {page==='wealth'&&<WealthPage data={data} accountBalance={accountBalance} benefitBalance={benefitBalance} debts={debtsOf(data)} setPage={setPage} onNewInvestment={()=>{setEditingInvestment(null);setModal('investment');}} onEditInvestment={inv=>{setEditingInvestment(inv);setModal('investment');}} onOperate={(inv,type)=>setOperatingInvestment({inv,type})} onDeleteInvestment={deleteInvestment}/>}
-    <footer>Monetts <span>•</span> Versão 0.13 <span>•</span> Valores em reais (BRL)</footer></main>
+    <footer>Monetts <span>•</span> Versão 0.13.1 <span>•</span> Valores em reais (BRL)</footer></main>
     <button className="fab" aria-label={addAction.label} title={addAction.label} onClick={addAction.run}><Plus/></button>
     {showBalances&&<ModalShell title="Saldo por conta" onClose={()=>setShowBalances(false)}>
       <div className="tx-list">{accountsOf(data).map((account,index)=><div className="tx-row" key={account.id}>
@@ -1049,6 +1049,7 @@ function AccountsPage({data,cards,onNewAccount,onEditAccount,onDeleteAccount,onN
   const [selectedId,setSelectedId]=useState('');
   const [view,setView]=useState('');
   const [linkCardId,setLinkCardId]=useState('');
+  const [openCardId,setOpenCardId]=useState('');
   const selected=accounts.find(a=>a.id===selectedId);
   const creditCards=cards.filter(c=>c.type!=='benefit');
   const benefitCards=cards.filter(c=>c.type==='benefit');
@@ -1088,11 +1089,12 @@ function AccountsPage({data,cards,onNewAccount,onEditAccount,onDeleteAccount,onN
           <strong className="negative">{money(cardOpen(card))}</strong></div>
           <div className="goal-actions">
             <button className="secondary-btn compact-btn" onClick={()=>onPayInvoice(card)}>Registrar pagamento</button>
-            <button className="text-btn" onClick={()=>onViewCard(card)}>Ver compras e faturas</button>
+            <button className="text-btn" onClick={()=>setOpenCardId(openCardId===card.id?'':card.id)}>{openCardId===card.id?'Ocultar fatura':'Mostrar fatura'}</button>
             <span className="goal-actions-spacer"/>
             <button className="text-btn" onClick={()=>onLinkCard(card.id,'')}>Desvincular</button>
             <button className="icon-btn subtle" title="Excluir cartão" onClick={()=>onDeleteCard(card)}><Trash2 size={16}/></button>
           </div>
+          {openCardId===card.id&&<div className="account-invoices"><CardInvoices key={card.id} card={card} transactions={data.transactions} payments={data.payments} cards={cards}/></div>}
         </div>)}
         {unlinked.length>0&&<div className="account-link-row">
           <select value={linkCardId} onChange={e=>setLinkCardId(e.target.value)}><option value="">Vincular cartão existente…</option>{unlinked.map(c=><option value={c.id} key={c.id}>{c.name}</option>)}</select>
