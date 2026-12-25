@@ -443,6 +443,7 @@ export function summarize(doc, month = todayStr().slice(0, 7), today = todayStr(
     upcomingBills,
     commitments: listCommitments(doc, today, 90),
     debts: listDebts(doc, today),
+    report: buildReport(doc, month, today),
   };
 }
 
@@ -803,6 +804,87 @@ export function listDebts(doc, today = todayStr()) {
     totalKnown: roundMoney(cardsTotal + loansTotalKnown),
     monthlyLoans: roundMoney(items.filter((i) => i.source === 'loan' && !i.paused).reduce((sum, i) => sum + i.installmentAmount, 0)),
     nextDue: items.find((i) => i.nextDueDate) || null,
+  };
+}
+
+// Relatório mensal: leitura pura sobre movimentações/pagamentos do mês.
+// Despesa é consumo (conta, cartão e vale); pagamento de fatura é saída de
+// caixa separada e nunca soma de novo como despesa.
+export function buildReport(doc, month = todayStr().slice(0, 7), today = todayStr()) {
+  const { cards, transactions, payments } = normalizeDoc(doc);
+  const cardById = new Map(cards.map((c) => [c.id, c]));
+  const inMonth = (t) => t.date?.slice(0, 7) === month;
+  const monthTx = transactions.filter(inMonth);
+  const incomeTx = monthTx.filter((t) => t.type === 'income' && t.paymentMethod !== 'card');
+  const expenseTx = monthTx.filter((t) => t.type === 'expense');
+  const income = roundMoney(incomeTx.reduce((sum, t) => sum + t.amount, 0));
+  const expenses = roundMoney(expenseTx.reduce((sum, t) => sum + t.amount, 0));
+  const invoicePayments = roundMoney(payments.filter((pay) => pay.date?.slice(0, 7) === month).reduce((sum, pay) => sum + pay.amount, 0));
+
+  const prevMonth = shiftMonth(month, -1);
+  const prevTx = transactions.filter((t) => t.date?.slice(0, 7) === prevMonth);
+  const prevIncome = roundMoney(prevTx.filter((t) => t.type === 'income' && t.paymentMethod !== 'card').reduce((sum, t) => sum + t.amount, 0));
+  const prevExpenses = roundMoney(prevTx.filter((t) => t.type === 'expense').reduce((sum, t) => sum + t.amount, 0));
+  const delta = (current, previous) => ({
+    current, previous, difference: roundMoney(current - previous),
+    percent: previous > 0 ? Math.round(((current - previous) / previous) * 1000) / 10 : null,
+  });
+
+  const groupSum = (items, keyOf) => {
+    const map = new Map();
+    items.forEach((t) => map.set(keyOf(t), roundMoney((map.get(keyOf(t)) || 0) + t.amount)));
+    return [...map.entries()]
+      .map(([name, amount]) => ({ name, amount, share: expenses > 0 ? Math.round((amount / expenses) * 1000) / 10 : 0 }))
+      .sort((a, b) => b.amount - a.amount);
+  };
+  const paymentName = (t) => {
+    if (t.paymentMethod !== 'card') return 'Conta';
+    const card = cardById.get(t.cardId);
+    return card?.type === 'benefit' ? `Vale (${card.name})` : `Cartão ${card?.name || 'removido'}`;
+  };
+  const bucketOf = (t) => t.recurringBillId ? 'Compromissos recorrentes' : (t.installments > 1 ? 'Parcelas de cartão' : 'Avulsos e variáveis');
+
+  const [year, monthNumber] = month.split('-').map(Number);
+  const daysInMonth = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+  const daily = Array.from({ length: daysInMonth }, (_, i) => {
+    const date = `${month}-${String(i + 1).padStart(2, '0')}`;
+    return { date, day: i + 1, amount: roundMoney(expenseTx.filter((t) => t.date === date).reduce((sum, t) => sum + t.amount, 0)) };
+  });
+  const elapsedDays = month === today.slice(0, 7) ? Number(today.slice(8, 10)) : daysInMonth;
+
+  const committedByMonth = new Map();
+  listCommitments(doc, today, 90).forEach((item) => {
+    const key = item.dueDate.slice(0, 7);
+    committedByMonth.set(key, roundMoney((committedByMonth.get(key) || 0) + item.amount));
+  });
+
+  return {
+    month,
+    income,
+    expenses,
+    result: roundMoney(income - expenses),
+    invoicePayments,
+    transactionCount: monthTx.length,
+    averageDailyExpense: elapsedDays > 0 ? roundMoney(expenses / elapsedDays) : 0,
+    comparison: {
+      previousMonth: prevMonth,
+      income: delta(income, prevIncome),
+      expenses: delta(expenses, prevExpenses),
+      result: delta(roundMoney(income - expenses), roundMoney(prevIncome - prevExpenses)),
+    },
+    byCategory: groupSum(expenseTx, (t) => t.category || 'Outros').map((category) => ({
+      ...category,
+      transactions: expenseTx
+        .filter((t) => (t.category || 'Outros') === category.name)
+        .sort((a, b) => b.amount - a.amount)
+        .map((t) => ({ id: t.id, description: t.description, amount: roundMoney(t.amount), date: t.date, payment: paymentName(t) })),
+    })),
+    byPayment: groupSum(expenseTx, paymentName),
+    byBucket: groupSum(expenseTx, bucketOf),
+    topExpenses: [...expenseTx].sort((a, b) => b.amount - a.amount).slice(0, 5)
+      .map((t) => ({ id: t.id, description: t.description, amount: roundMoney(t.amount), date: t.date, category: t.category || 'Outros', payment: paymentName(t) })),
+    daily,
+    committedNextMonths: [...committedByMonth.entries()].sort().map(([key, amount]) => ({ month: key, amount })),
   };
 }
 

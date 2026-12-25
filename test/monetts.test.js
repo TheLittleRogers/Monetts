@@ -17,6 +17,7 @@ import {
   applyCreateRecurringBill,
   applyPayRecurringBill,
   listCommitments,
+  buildReport,
   listDebts,
   listUpcomingBills,
   applyDeleteTransaction,
@@ -366,4 +367,32 @@ test('dívidas: cartões + empréstimos com parcelas restantes e pagamento', () 
   assert.equal(loan.remaining, 2736);
   assert.equal(loan.paidInstallments, 1);
   assert.equal(loan.nextDueDate, '2027-01-30');
+});
+
+
+test('relatório mensal: categorias, formas, comparação e fatura sem duplicar', () => {
+  let doc = { ...emptyDoc(), balance: 1000 };
+  doc = applyCreateCard(doc, { name: 'Nubank', limit: 800, closingDay: 21, dueDay: 28 }, { idGen: () => 'nb4' }).doc;
+  doc = applyCreateCard(doc, { name: 'V.A', limit: 380, type: 'benefit', rechargeAmount: 380, rechargeDay: 1, balance: 380 }, { idGen: () => 'va2' }).doc;
+  const add = (input) => { doc = applyCreateTransaction(doc, input).doc; };
+  add({ description: 'Salário', amount: 2000, type: 'income', category: 'Salário', date: '2026-12-05', paymentMethod: 'account' });
+  add({ description: 'Mercado', amount: 300, type: 'expense', category: 'Alimentação', date: '2026-12-06', paymentMethod: 'card', cardId: 'va2' });
+  add({ description: 'Loja', amount: 400, type: 'expense', category: 'Compras', date: '2026-12-07', paymentMethod: 'card', cardId: 'nb4', installments: 2 });
+  add({ description: 'Internet', amount: 100, type: 'expense', category: 'Moradia', date: '2026-12-10', paymentMethod: 'account' });
+  add({ description: 'Mercado novembro', amount: 500, type: 'expense', category: 'Alimentação', date: '2026-11-10', paymentMethod: 'account' });
+  doc = applyCreatePayment(doc, { cardId: 'nb4', amount: 200, invoiceMonth: '2027-01', date: '2026-12-20' }).doc;
+
+  const report = buildReport(doc, '2026-12', '2026-12-25');
+  assert.equal(report.income, 2000);
+  assert.equal(report.expenses, 600); // 300 vale + 200 parcela dez + 100 conta; fatura paga não duplica
+  assert.equal(report.result, 1400);
+  assert.equal(report.invoicePayments, 200);
+  assert.equal(report.comparison.expenses.previous, 500);
+  assert.equal(report.comparison.expenses.percent, 20);
+  assert.deepEqual(report.byCategory.map((c) => [c.name, c.amount]), [['Alimentação', 300], ['Compras', 200], ['Moradia', 100]]);
+  assert.equal(report.byPayment.find((p) => p.name === 'Vale (V.A)').amount, 300);
+  assert.equal(report.byBucket.find((b) => b.name === 'Parcelas de cartão').amount, 200);
+  assert.equal(report.topExpenses[0].description, 'Mercado');
+  assert.equal(report.daily.find((d) => d.day === 6).amount, 300);
+  assert.ok(report.committedNextMonths.length >= 1);
 });

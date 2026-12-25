@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Banknote, CalendarDays, ChartNoAxesCombined, Check, ChevronDown, Cloud, CloudOff, CreditCard, LayoutDashboard, Lock, LogOut, Menu, Moon, Pause, Pencil, Play, Plus, RefreshCw, Settings, Sun, Target, Trash2, Wallet, X } from 'lucide-react';
+import { Activity, ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Banknote, CalendarDays, Car, ChartNoAxesCombined, Check, ChevronDown, Cloud, CloudOff, CreditCard, Gamepad2, Gift, HeartPulse, Home, LayoutDashboard, LayoutGrid, Lock, LogOut, Menu, Moon, Pause, Pencil, Play, Plus, RefreshCw, Repeat, Settings, ShieldCheck, Shirt, ShoppingBasket, Sparkles, Sun, Target, Trash2, UtensilsCrossed, Wallet, X } from 'lucide-react';
 
 const money = n => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(n || 0));
 const monthKey = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;
@@ -85,6 +85,34 @@ const debtsOf = data => {
   const cardsTotal=items.filter(i=>i.source==='card').reduce((sum,i)=>sum+i.remaining,0);
   const loansTotalKnown=items.filter(i=>i.source==='loan'&&i.remaining!==null).reduce((sum,i)=>sum+i.remaining,0);
   return {items,cardsTotal,loansTotalKnown,totalKnown:cardsTotal+loansTotalKnown,monthlyLoans:items.filter(i=>i.source==='loan'&&!i.paused).reduce((sum,i)=>sum+i.installmentAmount,0),nextDue:items.find(i=>i.nextDueDate)||null};
+};
+const reportOf = (data,month) => {
+  const cardById=new Map((data.cards||[]).map(c=>[c.id,c]));
+  const monthTx=data.transactions.filter(t=>t.date?.slice(0,7)===month);
+  const incomeTx=monthTx.filter(t=>t.type==='income'&&t.paymentMethod!=='card');
+  const expenseTx=monthTx.filter(t=>t.type==='expense');
+  const income=incomeTx.reduce((sum,t)=>sum+t.amount,0);
+  const expenses=expenseTx.reduce((sum,t)=>sum+t.amount,0);
+  const invoicePayments=data.payments.filter(pay=>pay.date?.slice(0,7)===month).reduce((sum,pay)=>sum+pay.amount,0);
+  const prevMonth=shiftMonthKey(month,-1);
+  const prevTx=data.transactions.filter(t=>t.date?.slice(0,7)===prevMonth);
+  const prevIncome=prevTx.filter(t=>t.type==='income'&&t.paymentMethod!=='card').reduce((sum,t)=>sum+t.amount,0);
+  const prevExpenses=prevTx.filter(t=>t.type==='expense').reduce((sum,t)=>sum+t.amount,0);
+  const delta=(current,previous)=>({current,previous,difference:current-previous,percent:previous>0?Math.round(((current-previous)/previous)*1000)/10:null});
+  const groupSum=keyOf=>{ const map=new Map(); expenseTx.forEach(t=>map.set(keyOf(t),(map.get(keyOf(t))||0)+t.amount)); return [...map.entries()].map(([name,amount])=>({name,amount,share:expenses>0?Math.round(amount/expenses*1000)/10:0})).sort((a,b)=>b.amount-a.amount); };
+  const paymentName=t=>{ if(t.paymentMethod!=='card') return 'Conta'; const card=cardById.get(t.cardId); return card?.type==='benefit'?`Vale (${card.name})`:`Cartão ${card?.name||'removido'}`; };
+  const [year,monthNumber]=month.split('-').map(Number);
+  const daysInMonth=new Date(year,monthNumber,0).getDate();
+  const daily=Array.from({length:daysInMonth},(_,i)=>{ const date=`${month}-${String(i+1).padStart(2,'0')}`; return {date,day:i+1,amount:expenseTx.filter(t=>t.date===date).reduce((sum,t)=>sum+t.amount,0)}; });
+  const elapsedDays=month===today().slice(0,7)?Number(today().slice(8,10)):daysInMonth;
+  const committed=new Map();
+  commitmentsOf(data,90).forEach(item=>{ const key=item.dueDate.slice(0,7); committed.set(key,(committed.get(key)||0)+item.amount); });
+  return {month,income,expenses,result:income-expenses,invoicePayments,transactionCount:monthTx.length,averageDailyExpense:elapsedDays>0?expenses/elapsedDays:0,
+    comparison:{previousMonth:prevMonth,income:delta(income,prevIncome),expenses:delta(expenses,prevExpenses),result:delta(income-expenses,prevIncome-prevExpenses)},
+    byCategory:groupSum(t=>t.category||'Outros').map(category=>({...category,transactions:expenseTx.filter(t=>(t.category||'Outros')===category.name).sort((a,b)=>b.amount-a.amount).map(t=>({...t,payment:paymentName(t)}))})),byPayment:groupSum(paymentName),
+    byBucket:groupSum(t=>t.recurringBillId?'Compromissos recorrentes':t.installments>1?'Parcelas de cartão':'Avulsos e variáveis'),
+    topExpenses:[...expenseTx].sort((a,b)=>b.amount-a.amount).slice(0,5).map(t=>({...t,payment:paymentName(t)})),
+    daily,committedNextMonths:[...committed.entries()].sort().map(([key,amount])=>({month:key,amount}))};
 };
 function loadData(){ try { return { ...seed, ...JSON.parse(localStorage.getItem('monetts-v1') || '{}') }; } catch { return seed; } }
 const hasItems = d => (d.cards?.length || 0) + (d.transactions?.length || 0) + (d.payments?.length || 0) > 0;
@@ -294,9 +322,10 @@ export default function App(){
     {page==='cards'&&<><div className="section-row"><div><h2>Meus cartões</h2><p className="muted">Cadastre apenas o nome e o limite de cada cartão.</p></div><button className="primary-btn" onClick={()=>setModal('card')}><Plus size={17}/> Novo cartão</button></div>{cards.length===0?<Empty title="Nenhum cartão cadastrado" text="Adicione seu primeiro cartão para começar a controlar compras e faturas." action={()=>setModal('card')}/>:<div className="cards-grid">{cards.map(card=>{const isBenefit=card.type==='benefit';const gross=tx.filter(t=>t.cardId===card.id&&t.type==='expense').reduce((s,t)=>s+t.amount,0);const paid=data.payments.filter(p=>p.cardId===card.id).reduce((s,p)=>s+p.amount,0);const recharged=tx.filter(t=>t.cardId===card.id&&t.type==='income').reduce((s,t)=>s+t.amount,0);const benefitBalance=(Number(card.balance)||0)+recharged-gross;const debt=isBenefit?benefitBalance:Math.max(0,gross-paid);const used=isBenefit?Math.max(0,Math.min(card.limit,card.limit-benefitBalance)):Math.min(card.limit,debt);return <div className="credit-card panel" key={card.id} title={`Ver movimentações do ${card.name}`} onClick={()=>{setCardTxFilter(card.id);setTxTab('current');setPage('transactions');}}><div className="credit-card-head"><div className="card-chip"><CreditCard size={20}/></div><button className="icon-btn subtle" onClick={e=>{e.stopPropagation();if(confirm(`Excluir o cartão ${card.name}? As compras já lançadas serão mantidas no histórico, mas deixarão de aparecer vinculadas ao cartão.`))update({cards:cards.filter(c=>c.id!==card.id)});}}><Trash2 size={16}/></button></div><h3>{card.name}</h3><strong className="card-debt">{money(debt)}</strong><span className="muted">{isBenefit?`Saldo do vale${card.rechargeAmount?` · recarga de ${money(card.rechargeAmount)} todo dia ${card.rechargeDay||1}`:''}`:'Em aberto registrado'}</span><div className="track"><i className="card-bar" style={{width:`${Math.min(100,used/Math.max(card.limit,1)*100)}%`}}/></div>{(card.closingDay||card.dueDay)&&<span className="muted">{card.closingDay?`Fecha dia ${card.closingDay}`:''}{card.closingDay&&card.dueDay?' · ':''}{card.dueDay?`Vence dia ${card.dueDay}`:''}</span>}<div className="card-limits"><span>Limite {money(card.limit)}</span><b>Disponível {money(Math.max(0,card.limit-used))}</b></div><div className="card-actions"><button className="secondary-btn" onClick={e=>{e.stopPropagation();setSelectedCard(card.id);setPaymentInvoice('');setModal('payment');}}>Registrar pagamento</button><button className="text-btn" onClick={e=>{e.stopPropagation();setCardTxFilter(card.id);setTxTab('current');setPage('transactions');}}>Movimentações</button></div></div>})}</div>}</>}
     {page==='commitments'&&<CommitmentsPage data={data} cards={cards} days={commitmentDays} setDays={setCommitmentDays} filter={commitmentFilter} setFilter={setCommitmentFilter} onNew={openNewBill} onEdit={openEditBill} onToggle={toggleRecurringBill} onDelete={deleteRecurringBill} onPayBill={setPayingBill} onPayInvoice={item=>{setSelectedCard(item.cardId);setPaymentInvoice(item.invoiceMonth);setModal('payment');}} onViewCard={item=>{setCardTxFilter(item.cardId);setTxTab('current');setPage('transactions');}}/>}
     {page==='debts'&&<DebtsPage data={data} cards={cards} onNew={()=>setModal('debt')} onEdit={openEditBill} onPayBill={setPayingBill} onPayInvoice={item=>{setSelectedCard(item.cardId);setPaymentInvoice(item.invoiceMonth);setModal('payment');}} onViewCard={item=>{setCardTxFilter(item.cardId);setTxTab('current');setPage('transactions');}} onAgenda={()=>setPage('commitments')}/>}
+    {page==='reports'&&<ReportsPage data={data} cards={cards} month={month} setMonth={setMonth}/>}
     {page==='wealth'&&<section className="panel empty-panel"><ChartNoAxesCombined size={32}/><h3>Patrimônio e investimentos</h3><p>Esta área será construída na próxima etapa, com reservas, aplicações, aportes e rendimentos.</p></section>}
-    {page==='more'&&<section className="panel"><h3>Mais ferramentas</h3><div className="more-grid"><button onClick={()=>setPage('commitments')}><CalendarDays/>Contas e compromissos</button><button onClick={()=>setPage('debts')}><Banknote/>Dívidas e empréstimos</button><button onClick={()=>notify('Módulo de metas será implementado na próxima etapa.')}><Target/>Metas financeiras</button><button onClick={()=>notify('Relatórios detalhados serão implementados na próxima etapa.')}><ChartNoAxesCombined/>Relatórios</button><button onClick={()=>setModal('export')}><Settings/>Backup e dados</button>{authState==='cloud'&&<button onClick={logout}><LogOut/>Sair ({syncLabel})</button>}</div></section>}
-    <footer>Monetts <span>•</span> Versão 0.9 <span>•</span> Valores em reais (BRL)</footer></main>
+    {page==='more'&&<section className="panel"><h3>Mais ferramentas</h3><div className="more-grid"><button onClick={()=>setPage('commitments')}><CalendarDays/>Contas e compromissos</button><button onClick={()=>setPage('debts')}><Banknote/>Dívidas e empréstimos</button><button onClick={()=>notify('Módulo de metas será implementado na próxima etapa.')}><Target/>Metas financeiras</button><button onClick={()=>setPage('reports')}><ChartNoAxesCombined/>Relatórios</button><button onClick={()=>setModal('export')}><Settings/>Backup e dados</button>{authState==='cloud'&&<button onClick={logout}><LogOut/>Sair ({syncLabel})</button>}</div></section>}
+    <footer>Monetts <span>•</span> Versão 0.10 <span>•</span> Valores em reais (BRL)</footer></main>
     <button className="fab" aria-label="Adicionar movimentação" onClick={()=>setModal('transaction')}><Plus/></button>
     {modal==='transaction'&&<TransactionModal cards={cards} initialDate={page==='calendar'?selectedDate:today()} onClose={()=>setModal('')} onSave={addTransaction}/>}
     {modal==='recurring'&&<RecurringBillModal cards={cards} initial={editingBill} onClose={()=>{setModal('');setEditingBill(null);}} onSave={saveRecurringBill}/>}
@@ -308,7 +337,7 @@ export default function App(){
     {toast&&<div className="toast"><Check size={16}/>{toast}</div>}
   </div>;
 }
-function pageTitle(p){return ({dashboard:'Visão geral',transactions:'Movimentações',calendar:'Calendário financeiro',cards:'Cartões de crédito',wealth:'Patrimônio',commitments:'Contas e compromissos',debts:'Dívidas e empréstimos',more:'Mais opções'})[p]||'Monetts';}
+function pageTitle(p){return ({dashboard:'Visão geral',transactions:'Movimentações',calendar:'Calendário financeiro',cards:'Cartões de crédito',wealth:'Patrimônio',commitments:'Contas e compromissos',debts:'Dívidas e empréstimos',reports:'Relatórios',more:'Mais opções'})[p]||'Monetts';}
 function CalendarPage({month,setMonth,selectedDate,setSelectedDate,transactions,payments,cards,onAdd}){
   const [year,monthNumber]=month.split('-').map(Number);
   const firstDay=new Date(year,monthNumber-1,1);
@@ -488,6 +517,125 @@ function DebtModal({cards,onClose,onSave}){
       <div className="modal-actions"><button type="button" className="secondary-btn" onClick={onClose}>Cancelar</button><button className="primary-btn">Salvar dívida</button></div>
     </form>
   </ModalShell>;
+}
+const categoryIcons={Alimentação:ShoppingBasket,'Comida e bebida':UtensilsCrossed,Moradia:Home,Casa:Home,Transporte:Car,Vestuário:Shirt,Lazer:Gamepad2,Presentes:Gift,Saúde:HeartPulse,Assinaturas:Repeat,Beleza:Sparkles,Seguros:ShieldCheck,Empréstimos:Banknote};
+const pieColors=['#7fb069','#5b8e7d','#f2c14e','#8e7cc3','#e07a5f','#6a9cc6','#c97b9a','#a3b18a','#e8b4b8','#84a9c0','#d4a373','#90be6d'];
+function CategoryPie({report,month}){
+  const [selected,setSelected]=useState('');
+  const items=report.byCategory;
+  const radius=78;
+  const circumference=2*Math.PI*radius;
+  let offset=0;
+  const segments=items.map((item,index)=>{
+    const length=report.expenses>0?item.amount/report.expenses*circumference:0;
+    const segment={item,index,length,offset};
+    offset+=length;
+    return segment;
+  });
+  const toggle=name=>setSelected(selected===name?'':name);
+  return <section className="panel report-pie-panel">
+    <div className="panel-heading"><div><h3>Gastos de {monthLabel(month).split(' de ')[0]}</h3><p>Toque numa fatia ou categoria pra ver as compras dela.</p></div></div>
+    {items.length===0?<p className="muted">Nenhuma despesa neste mês.</p>:<div className="pie-layout">
+      <div className="pie-chart-wrap">
+        <svg className="pie-chart" viewBox="0 0 200 200" role="img" aria-label={`Gráfico de pizza das despesas de ${monthLabel(month)}`}>
+          <circle cx="100" cy="100" r={radius} fill="none" stroke="var(--surface3)" strokeWidth="34"/>
+          {segments.map(({item,index,length,offset:segOffset})=><circle key={item.name} cx="100" cy="100" r={radius} fill="none"
+            stroke={pieColors[index%pieColors.length]} strokeWidth={selected===item.name?42:34}
+            strokeDasharray={`${Math.max(length-2,0)} ${circumference-Math.max(length-2,0)}`}
+            strokeDashoffset={-segOffset} transform="rotate(-90 100 100)"
+            className="pie-segment" onClick={()=>toggle(item.name)}>
+            <title>{item.name} · {money(item.amount)} · {item.share}%</title>
+          </circle>)}
+        </svg>
+        <div className="pie-center"><small>Total do mês</small><strong>{money(report.expenses)}</strong></div>
+      </div>
+      <div className="pie-legend">
+        {items.map((item,index)=>{
+          const Icon=categoryIcons[item.name]||LayoutGrid;
+          const open=selected===item.name;
+          return <div className="pie-category" key={item.name}>
+            <button type="button" className={`pie-category-head${open?' open':''}`} onClick={()=>toggle(item.name)}>
+              <span className="pie-dot" style={{background:pieColors[index%pieColors.length]}}/>
+              <Icon size={16}/>
+              <span className="pie-category-name">{item.name}<small>{item.transactions.length} compra{item.transactions.length===1?'':'s'}</small></span>
+              <span className="pie-category-value"><b>{money(item.amount)}</b><small>{item.share}%</small></span>
+              <ChevronDown size={17} className={open?'treemap-chevron open':'treemap-chevron'}/>
+            </button>
+            {open&&<div className="pie-purchases">{item.transactions.map(t=><div className="pie-purchase" key={t.id}>
+              <div className="tx-info"><b>{t.description}</b><small>{fmtDate(t.date)} · {t.payment}</small></div>
+              <strong className="negative">{money(t.amount)}</strong>
+            </div>)}</div>}
+          </div>;
+        })}
+      </div>
+    </div>}
+  </section>;
+}
+function ReportBars({title,subtitle,items,empty}){
+  const max=Math.max(...items.map(i=>i.amount),1);
+  return <section className="panel">
+    <div className="panel-heading"><div><h3>{title}</h3><p>{subtitle}</p></div></div>
+    {items.length===0?<p className="muted">{empty}</p>:<div className="summary-bars">{items.map(item=><div key={item.name}>
+      <div className="bar-label"><span>{item.name}</span><b>{money(item.amount)} · {item.share}%</b></div>
+      <div className="track"><i className="expense-bar" style={{width:`${Math.max(2,item.amount/max*100)}%`}}/></div>
+    </div>)}</div>}
+  </section>;
+}
+function ReportsPage({data,cards,month,setMonth}){
+  const report=reportOf(data,month);
+  const maxDaily=Math.max(...report.daily.map(d=>d.amount),1);
+  const deltaText=(label,d,invert=false)=>{
+    if(d.percent===null) return `${label}: sem base em ${monthShort(report.comparison.previousMonth)} pra comparar`;
+    const up=d.difference>0;
+    const good=invert?!up:up;
+    return `${label}: ${up?'▲':'▼'} ${Math.abs(d.percent)}% vs ${monthShort(report.comparison.previousMonth)} (${money(d.previous)})${d.difference===0?'':good?' · melhor':' · pior'}`;
+  };
+  const exportCsv=()=>{
+    const cardName=id=>cards.find(c=>c.id===id)?.name||'';
+    const esc=value=>`"${String(value??'').replaceAll('"','""')}"`;
+    const rows=[['data','descricao','tipo','categoria','valor','forma','cartao'].join(';')];
+    data.transactions.filter(t=>t.date?.slice(0,7)===month).sort((a,b)=>a.date.localeCompare(b.date))
+      .forEach(t=>rows.push([t.date,esc(t.description),t.type==='income'?'receita':'despesa',esc(t.category),String(t.amount).replace('.',','),t.paymentMethod==='card'?'cartão':'conta',esc(cardName(t.cardId))].join(';')));
+    data.payments.filter(pay=>pay.date?.slice(0,7)===month)
+      .forEach(pay=>rows.push([pay.date,esc(`Pagamento de fatura ${cardName(pay.cardId)}`),'pagamento de fatura','Cartão de crédito',String(pay.amount).replace('.',','),'conta',esc(cardName(pay.cardId))].join(';')));
+    const blob=new Blob(['\ufeff'+rows.join('\n')],{type:'text/csv;charset=utf-8'});
+    const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=`monetts-relatorio-${month}.csv`; a.click(); URL.revokeObjectURL(a.href);
+  };
+  return <>
+    <div className="section-row"><div><h2>Relatório de {monthLabel(month)}</h2><p className="muted">{report.transactionCount} lançamentos no mês · despesa é consumo; pagamento de fatura aparece separado, sem duplicar.</p></div>
+      <div className="panel-actions"><input type="month" value={month} onChange={e=>setMonth(e.target.value)}/><button className="secondary-btn" onClick={exportCsv}>Exportar CSV</button></div></div>
+    <section className="commitment-summary">
+      <div className="stat-card"><span>Receitas</span><strong className="positive">{money(report.income)}</strong><small>{deltaText('Receitas',report.comparison.income)}</small></div>
+      <div className="stat-card"><span>Despesas</span><strong className="negative">{money(report.expenses)}</strong><small>{deltaText('Despesas',report.comparison.expenses,true)}</small></div>
+      <div className="stat-card"><span>Resultado</span><strong className={report.result>=0?'positive':'negative'}>{money(report.result)}</strong><small>{deltaText('Resultado',report.comparison.result)}</small></div>
+      <div className="stat-card"><span>Média por dia</span><strong>{money(report.averageDailyExpense)}</strong><small>Faturas pagas no mês: {money(report.invoicePayments)}</small></div>
+    </section>
+    <CategoryPie report={report} month={month}/>
+    <div className="panel-grid report-grid">
+      <ReportBars title="Despesas por forma de pagamento" subtitle="Conta, cartões e vale separados" items={report.byPayment} empty="Nenhuma despesa neste mês."/>
+      <ReportBars title="Recorrente, parcelas e avulsos" subtitle="Quanto já estava comprometido e quanto foi decisão do mês" items={report.byBucket} empty="Nenhuma despesa neste mês."/>
+      <section className="panel">
+        <div className="panel-heading"><div><h3>Maiores gastos</h3><p>Top 5 do mês</p></div></div>
+        {report.topExpenses.length===0?<p className="muted">Nenhuma despesa neste mês.</p>:<div className="tx-list">{report.topExpenses.map(t=><div className="tx-row" key={t.id}>
+          <div className="tx-info"><b>{t.description}</b><small>{fmtDate(t.date)} · {t.category} · {t.payment}</small></div>
+          <strong className="negative">{money(t.amount)}</strong>
+        </div>)}</div>}
+      </section>
+    </div>
+    <section className="panel report-daily">
+      <div className="panel-heading"><div><h3>Despesas dia a dia</h3><p>Passe o dedo ou o mouse numa barra pra ver o valor do dia.</p></div></div>
+      <div className="daily-chart">{report.daily.map(d=><div className="daily-bar-wrap" key={d.date} title={`${fmtDate(d.date)} · ${money(d.amount)}`}>
+        <i className="daily-bar" style={{height:`${d.amount>0?Math.max(4,d.amount/maxDaily*100):2}%`}}/>
+        {(d.day===1||d.day%5===0)&&<small>{d.day}</small>}
+      </div>)}</div>
+    </section>
+    <section className="panel report-daily">
+      <div className="panel-heading"><div><h3>Próximos meses já comprometidos</h3><p>Contas, faturas e parcelas que já têm vencimento nos próximos 90 dias.</p></div></div>
+      {report.committedNextMonths.length===0?<p className="muted">Nada comprometido nos próximos 90 dias.</p>:<div className="tx-list">{report.committedNextMonths.map(item=><div className="net-line report-committed" key={item.month}>
+        <span style={{textTransform:'capitalize'}}>{monthLabel(item.month)}</span><b className="negative">{money(item.amount)}</b>
+      </div>)}</div>}
+    </section>
+  </>;
 }
 function CardInvoices({card,transactions,payments,cards}){
   const [tab,setTab]=useState('next');
