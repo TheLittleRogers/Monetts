@@ -441,6 +441,7 @@ export function summarize(doc, month = todayStr().slice(0, 7), today = todayStr(
     totalDebt: roundMoney(totalDebt),
     cards: cardsSummary(doc),
     upcomingBills,
+    commitments: listCommitments(doc, today, 90),
   };
 }
 
@@ -479,11 +480,35 @@ function validateRecurringInput(input, cards, partial = false) {
     if (!Number.isFinite(amount) || amount <= 0) return { error: 'Informe um valor válido maior que zero.' };
     value.amount = roundMoney(amount);
   }
-  if (!partial || input.dueDay !== undefined) {
-    const dueDay = validDay(input?.dueDay);
-    if (dueDay === null) return { error: 'Dia de vencimento deve ser um inteiro entre 1 e 31.' };
-    value.dueDay = dueDay;
+  const frequency = input?.frequency === undefined ? (partial ? undefined : 'monthly') : input.frequency;
+  if (frequency !== undefined) {
+    if (!['monthly', 'yearly', 'once'].includes(frequency)) return { error: 'Frequência deve ser monthly, yearly ou once.' };
+    value.frequency = frequency;
   }
+  if (input?.dueMonth !== undefined) {
+    const dueMonth = Number(input.dueMonth);
+    if (!Number.isInteger(dueMonth) || dueMonth < 1 || dueMonth > 12) return { error: 'Mês de vencimento deve ser um inteiro entre 1 e 12.' };
+    value.dueMonth = dueMonth;
+  } else if (!partial && frequency === 'yearly') {
+    return { error: 'Informe o mês de vencimento do compromisso anual.' };
+  }
+  if (input?.dueDate !== undefined) {
+    if (!isValidDateString(input.dueDate)) return { error: 'Data de vencimento deve estar no formato YYYY-MM-DD.' };
+    value.dueDate = input.dueDate;
+  } else if (!partial && frequency === 'once') {
+    return { error: 'Informe a data do compromisso único.' };
+  }
+  if (!partial || input.dueDay !== undefined) {
+    if (frequency === 'once' && value.dueDate) {
+      value.dueDay = Number(value.dueDate.slice(8, 10));
+    } else if (!partial || input.dueDay !== undefined) {
+      const dueDay = validDay(input?.dueDay);
+      if (dueDay === null) return { error: 'Dia de vencimento deve ser um inteiro entre 1 e 31.' };
+      value.dueDay = dueDay;
+    }
+  }
+  if (input?.variable !== undefined) value.variable = Boolean(input.variable);
+  else if (!partial) value.variable = false;
   if (input?.category !== undefined) {
     value.category = typeof input.category === 'string' && input.category.trim() ? input.category.trim() : 'Outros';
   } else if (!partial) value.category = 'Outros';
@@ -513,9 +538,14 @@ export function applyCreateRecurringBill(doc, input, { idGen = () => crypto.rand
   const current = normalizeDoc(doc);
   const { value, error } = validateRecurringInput(input, current.cards);
   if (error) return { error };
-  const duplicate = current.recurringBills.find(
-    (b) => b.description.toLowerCase() === value.description.toLowerCase() && b.dueDay === value.dueDay,
-  );
+  const duplicate = current.recurringBills.find((b) => {
+    if (b.description.toLowerCase() !== value.description.toLowerCase()) return false;
+    const frequency = b.frequency || 'monthly';
+    if (frequency !== value.frequency) return false;
+    return frequency === 'once'
+      ? b.dueDate === value.dueDate
+      : b.dueDay === value.dueDay && (frequency !== 'yearly' || Number(b.dueMonth) === value.dueMonth);
+  });
   if (duplicate) return { doc: current, bill: duplicate, duplicate: true };
   const bill = { id: idGen(), active: true, ...value };
   if (!bill.endMonth) delete bill.endMonth;
@@ -530,6 +560,12 @@ export function applyPatchRecurringBill(doc, id, patch) {
   const { value, error } = validateRecurringInput(patch || {}, current.cards, true);
   if (error) return { error };
   const updated = { ...bill, ...value };
+  if ((updated.frequency || 'monthly') === 'once' && !isValidDateString(updated.dueDate)) {
+    return { error: 'Informe a data do compromisso único.' };
+  }
+  if ((updated.frequency || 'monthly') === 'yearly' && !(Number(updated.dueMonth) >= 1 && Number(updated.dueMonth) <= 12)) {
+    return { error: 'Informe o mês de vencimento do compromisso anual.' };
+  }
   if (updated.paymentMethod === 'account') delete updated.cardId;
   if (!updated.endMonth) delete updated.endMonth;
   if (!updated.startMonth) delete updated.startMonth;
@@ -549,27 +585,49 @@ export function applyDeleteRecurringBill(doc, id) {
   };
 }
 
-// Próximo vencimento não pago de cada conta fixa ativa, ordenado por data.
-// Se o mês corrente já foi pago, mostra o mês seguinte; se venceu e não pagou, mostra atrasada.
-export function listUpcomingBills(doc, today = todayStr()) {
-  const { recurringBills, transactions } = normalizeDoc(doc);
-  const currentMonth = today.slice(0, 7);
-  return recurringBills
-    .filter((b) => b.active !== false)
-    .map((bill) => {
-      const paidMonths = new Set(
-        transactions.filter((t) => t.recurringBillId === bill.id).map((t) => t.recurringMonth),
-      );
-      let month = bill.startMonth && bill.startMonth > currentMonth ? bill.startMonth : currentMonth;
-      while (paidMonths.has(month)) month = shiftMonth(month, 1);
-      if (bill.endMonth && month > bill.endMonth) return null;
-      const dueDate = dueDateForMonth(month, bill.dueDay);
+function recurringOccurrences(bill, transactions, today, horizon) {
+  if (bill.active === false) return [];
+  const paidMonths = new Set(
+    transactions.filter((t) => t.recurringBillId === bill.id).map((t) => t.recurringMonth),
+  );
+  const frequency = ['monthly', 'yearly', 'once'].includes(bill.frequency) ? bill.frequency : 'monthly';
+  const months = [];
+  if (frequency === 'once') {
+    if (isValidDateString(bill.dueDate)) months.push(bill.dueDate.slice(0, 7));
+  } else if (frequency === 'yearly') {
+    const dueMonth = Number(bill.dueMonth);
+    if (dueMonth >= 1 && dueMonth <= 12) {
+      const firstYear = Number(today.slice(0, 4));
+      const lastYear = Number(horizon.slice(0, 4));
+      for (let year = firstYear; year <= lastYear; year += 1) {
+        months.push(`${year}-${String(dueMonth).padStart(2, '0')}`);
+      }
+    }
+  } else {
+    let month = bill.startMonth && bill.startMonth > today.slice(0, 7) ? bill.startMonth : today.slice(0, 7);
+    for (let i = 0; i < 240 && month <= horizon.slice(0, 7); i += 1) {
+      months.push(month);
+      month = shiftMonth(month, 1);
+    }
+  }
+  const occurrences = months
+    .filter((month) => (!bill.startMonth || month >= bill.startMonth) && (!bill.endMonth || month <= bill.endMonth))
+    // Anual criado depois do mês de vencimento não nasce "atrasado" desde janeiro:
+    // só mostra ocorrência passada se ela é do mês corrente ou há início explícito.
+    .filter((month) => frequency !== 'yearly' || month >= today.slice(0, 7) || (bill.startMonth && bill.startMonth <= month))
+    .map((month) => {
+      const dueDate = frequency === 'once' ? bill.dueDate : dueDateForMonth(month, bill.dueDay);
       return {
         id: bill.id,
+        commitmentId: `recurring:${bill.id}:${month}`,
+        source: 'recurring',
         description: bill.description,
         amount: roundMoney(bill.amount),
         category: bill.category || 'Outros',
+        frequency,
+        variable: Boolean(bill.variable),
         dueDay: bill.dueDay,
+        ...(bill.dueMonth ? { dueMonth: Number(bill.dueMonth) } : {}),
         dueDate,
         month,
         overdue: dueDate < today,
@@ -578,8 +636,84 @@ export function listUpcomingBills(doc, today = todayStr()) {
         ...(bill.endMonth ? { endMonth: bill.endMonth } : {}),
       };
     })
+    .filter((item) => item.dueDate <= horizon && !paidMonths.has(item.month));
+  const lastOverdue = occurrences.map((item) => item.overdue).lastIndexOf(true);
+  return occurrences.filter((item, index) => !item.overdue || index === lastOverdue);
+}
+
+// Próximo vencimento não pago de cada compromisso ativo, ordenado por data.
+// Se o período corrente já foi pago, mostra o seguinte; se venceu e não pagou, mostra atrasado.
+export function listUpcomingBills(doc, today = todayStr()) {
+  const { recurringBills, transactions } = normalizeDoc(doc);
+  return recurringBills
+    .map((bill) => recurringOccurrences(bill, transactions, today, addDays(today, 370))[0])
     .filter(Boolean)
     .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+}
+
+// Agenda de compromissos: ocorrências recorrentes/únicas, faturas em aberto e
+// despesas futuras da conta. Compras futuras no cartão não entram soltas porque
+// já estão somadas na fatura correspondente (sem duplicar).
+export function listCommitments(doc, today = todayStr(), days = 90) {
+  const { cards, transactions, payments, recurringBills } = normalizeDoc(doc);
+  const horizon = addDays(today, Math.max(1, Number(days) || 90));
+  const items = recurringBills.flatMap((bill) => recurringOccurrences(bill, transactions, today, horizon));
+
+  for (const card of cards.filter((c) => c.type !== 'benefit')) {
+    const invoices = new Map();
+    const get = (month) => {
+      if (!invoices.has(month)) invoices.set(month, { month, total: 0, paid: 0 });
+      return invoices.get(month);
+    };
+    transactions.filter((t) => t.cardId === card.id).forEach((t) => {
+      const invoice = get(invoiceOf(card, t.date).month);
+      invoice.total += t.type === 'income' ? -t.amount : t.amount;
+    });
+    payments.filter((p) => p.cardId === card.id).forEach((p) => { get(p.invoiceMonth).paid += p.amount; });
+    for (const invoice of invoices.values()) {
+      const remaining = roundMoney(invoice.total - invoice.paid);
+      if (remaining <= 0.005) continue;
+      const dueDate = dueDateForMonth(invoice.month, card.dueDay || 31);
+      if (dueDate > horizon) continue;
+      items.push({
+        id: `invoice:${card.id}:${invoice.month}`,
+        commitmentId: `invoice:${card.id}:${invoice.month}`,
+        source: 'invoice',
+        description: `Fatura ${card.name}`,
+        amount: remaining,
+        total: roundMoney(invoice.total),
+        paid: roundMoney(invoice.paid),
+        category: 'Cartão de crédito',
+        frequency: 'monthly',
+        variable: false,
+        dueDate,
+        month: invoice.month,
+        invoiceMonth: invoice.month,
+        overdue: dueDate < today,
+        paymentMethod: 'account',
+        cardId: card.id,
+      });
+    }
+  }
+
+  transactions
+    .filter((t) => t.type === 'expense' && t.paymentMethod === 'account' && t.date > today && t.date <= horizon && !t.recurringBillId)
+    .forEach((t) => items.push({
+      id: t.id,
+      commitmentId: `transaction:${t.id}`,
+      source: 'transaction',
+      description: t.description,
+      amount: roundMoney(t.amount),
+      category: t.category || 'Outros',
+      frequency: 'once',
+      variable: false,
+      dueDate: t.date,
+      month: t.date.slice(0, 7),
+      overdue: false,
+      paymentMethod: 'account',
+    }));
+
+  return items.sort((a, b) => a.dueDate.localeCompare(b.dueDate) || b.amount - a.amount);
 }
 
 // Marca a conta fixa como paga num mês: cria a despesa correspondente (sem duplicar).

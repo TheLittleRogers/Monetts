@@ -16,6 +16,7 @@ import {
   applyCreateTransaction,
   applyCreateRecurringBill,
   applyPayRecurringBill,
+  listCommitments,
   listUpcomingBills,
   applyDeleteTransaction,
   applyPatchTransaction,
@@ -297,4 +298,38 @@ test('fatura: mês é o do vencimento, respeitando fechamento (parcelas futuras 
   assert.ok(applyCreatePayment(doc, { cardId: 'nb', amount: 152.5, invoiceMonth: '2026-12', date: '2026-12-28' }).error);
   const pay = applyCreatePayment(doc, { cardId: 'nb', amount: 152.5, invoiceMonth: '2027-01', date: '2027-01-28' });
   assert.equal(pay.dueAfter, 0);
+});
+
+
+test('compromissos anual, único e variável entram na agenda sem duplicar fatura', () => {
+  let doc = { ...emptyDoc(), balance: 5000 };
+  doc = applyCreateRecurringBill(doc, {
+    description: 'IPVA', amount: 900, category: 'Transporte', frequency: 'yearly', dueMonth: 1, dueDay: 20,
+  }, { idGen: () => 'ipva' }).doc;
+  doc = applyCreateRecurringBill(doc, {
+    description: 'Conserto', amount: 300, category: 'Casa', frequency: 'once', dueDate: '2026-12-28', variable: true,
+  }, { idGen: () => 'fix' }).doc;
+  doc = applyCreateCard(doc, { name: 'Nubank', limit: 1000, closingDay: 21, dueDay: 28 }, { idGen: () => 'nb2' }).doc;
+  doc = applyCreateTransaction(doc, {
+    description: 'Compra futura no cartão', amount: 200, type: 'expense', category: 'Compras',
+    date: '2027-01-10', paymentMethod: 'card', cardId: 'nb2',
+  }).doc;
+  doc = applyCreateTransaction(doc, {
+    description: 'Boleto futuro', amount: 150, type: 'expense', category: 'Casa',
+    date: '2026-12-30', paymentMethod: 'account',
+  }).doc;
+
+  const agenda = listCommitments(doc, '2026-12-25', 90);
+  assert.deepEqual(agenda.map((i) => [i.description, i.dueDate, i.amount]), [
+    ['Conserto', '2026-12-28', 300],
+    ['Boleto futuro', '2026-12-30', 150],
+    ['IPVA', '2027-01-20', 900],
+    ['Fatura Nubank', '2027-01-28', 200],
+  ]);
+  assert.equal(agenda.find((i) => i.id === 'fix').variable, true);
+  assert.equal(listUpcomingBills(doc, '2026-12-25').find((i) => i.id === 'ipva').dueDate, '2027-01-20');
+
+  doc = applyPayRecurringBill(doc, { id: 'fix', amount: 275, date: '2026-12-28' }, { today: '2026-12-28' }).doc;
+  assert.equal(listCommitments(doc, '2026-12-28', 90).some((i) => i.id === 'fix'), false);
+  assert.equal(doc.transactions.find((t) => t.recurringBillId === 'fix').amount, 275);
 });

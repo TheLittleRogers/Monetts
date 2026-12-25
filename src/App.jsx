@@ -1,15 +1,37 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Banknote, CalendarDays, ChartNoAxesCombined, Check, ChevronDown, Cloud, CloudOff, CreditCard, LayoutDashboard, Lock, LogOut, Menu, Moon, Plus, RefreshCw, Settings, Sun, Target, Trash2, Wallet, X } from 'lucide-react';
+import { Activity, ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Banknote, CalendarDays, ChartNoAxesCombined, Check, ChevronDown, Cloud, CloudOff, CreditCard, LayoutDashboard, Lock, LogOut, Menu, Moon, Pause, Pencil, Play, Plus, RefreshCw, Settings, Sun, Target, Trash2, Wallet, X } from 'lucide-react';
 
 const money = n => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(n || 0));
 const monthKey = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;
 const monthLabel = key => { const [y,m]=key.split('-').map(Number); return new Date(y,m-1,1).toLocaleDateString('pt-BR',{month:'long',year:'numeric'}); };
-const today = () => new Date().toISOString().slice(0,10);
+const today = () => { const d=new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
 const seed = { balance: 0, cards: [], transactions: [], payments: [], recurringBills: [], theme: 'dark' };
 
 const dueDateForMonth = (month,dueDay) => { const [y,m]=month.split('-').map(Number); const last=new Date(y,m,0).getDate(); return `${month}-${String(Math.min(dueDay,last)).padStart(2,'0')}`; };
 const shiftMonthKey = (month,n) => { const [y,m]=month.split('-').map(Number); const d=new Date(y,m-1+n,1); return monthKey(d); };
-const upcomingBillsOf = (bills,tx) => (bills||[]).filter(b=>b.active!==false).map(bill=>{ const paid=new Set(tx.filter(t=>t.recurringBillId===bill.id).map(t=>t.recurringMonth)); let month=bill.startMonth&&bill.startMonth>monthKey(new Date())?bill.startMonth:monthKey(new Date()); while(paid.has(month)) month=shiftMonthKey(month,1); if(bill.endMonth&&month>bill.endMonth) return null; const dueDate=dueDateForMonth(month,bill.dueDay); return {...bill,month,dueDate,overdue:dueDate<today()}; }).filter(Boolean).sort((a,b)=>a.dueDate.localeCompare(b.dueDate));
+const addDaysISO = (iso,n) => { const d=new Date(`${iso}T12:00:00`); d.setDate(d.getDate()+n); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
+const recurringOccurrencesOf = (bill,tx,horizon) => {
+  if(bill.active===false) return [];
+  const paid=new Set(tx.filter(t=>t.recurringBillId===bill.id).map(t=>t.recurringMonth));
+  const frequency=['monthly','yearly','once'].includes(bill.frequency)?bill.frequency:'monthly';
+  const months=[];
+  if(frequency==='once'){ if(bill.dueDate) months.push(bill.dueDate.slice(0,7)); }
+  else if(frequency==='yearly'){
+    const dueMonth=Number(bill.dueMonth);
+    if(dueMonth>=1&&dueMonth<=12) for(let y=Number(today().slice(0,4));y<=Number(horizon.slice(0,4));y++) months.push(`${y}-${String(dueMonth).padStart(2,'0')}`);
+  } else {
+    let month=bill.startMonth&&bill.startMonth>today().slice(0,7)?bill.startMonth:today().slice(0,7);
+    for(let i=0;i<240&&month<=horizon.slice(0,7);i++){ months.push(month); month=shiftMonthKey(month,1); }
+  }
+  const occurrences=months
+    .filter(month=>(!bill.startMonth||month>=bill.startMonth)&&(!bill.endMonth||month<=bill.endMonth))
+    .filter(month=>frequency!=='yearly'||month>=today().slice(0,7)||(bill.startMonth&&bill.startMonth<=month))
+    .map(month=>{ const dueDate=frequency==='once'?bill.dueDate:dueDateForMonth(month,bill.dueDay); return {...bill,commitmentId:`recurring:${bill.id}:${month}`,source:'recurring',frequency,variable:Boolean(bill.variable),month,dueDate,overdue:dueDate<today()}; })
+    .filter(item=>item.dueDate<=horizon&&!paid.has(item.month));
+  const lastOverdue=occurrences.map(item=>item.overdue).lastIndexOf(true);
+  return occurrences.filter((item,index)=>!item.overdue||index===lastOverdue);
+};
+const upcomingBillsOf = (bills,tx) => (bills||[]).map(bill=>recurringOccurrencesOf(bill,tx,addDaysISO(today(),370))[0]).filter(Boolean).sort((a,b)=>a.dueDate.localeCompare(b.dueDate));
 const fmtDate = iso => iso.split('-').reverse().join('/');
 const sortTxDesc = items => items.map((t,i)=>[t,i]).sort((a,b)=>(b[0].date||'').localeCompare(a[0].date||'')||b[1]-a[1]).map(([t])=>t);
 const dateGroupLabel = iso => { if(iso===today()) return `Hoje · ${fmtDate(iso)}`; if(iso>today()) return `Futura · ${fmtDate(iso)}`; const y=new Date(); y.setDate(y.getDate()-1); if(iso===y.toISOString().slice(0,10)) return `Ontem · ${fmtDate(iso)}`; return fmtDate(iso); };
@@ -19,6 +41,21 @@ const monthShort = key => { const [y,m]=key.split('-').map(Number); return `${ne
 const invoiceDates = (card,month) => { if(!card?.closingDay||!card?.dueDay) return {closingDate:null,dueDate:card?.dueDay?dueDateForMonth(month,card.dueDay):null}; const closingMonth=card.dueDay>card.closingDay?month:shiftMonthKey(month,-1); return {closingDate:dueDateForMonth(closingMonth,card.closingDay),dueDate:dueDateForMonth(month,card.dueDay)}; };
 const invoiceOf = (card,date) => { const month=date.slice(0,7); if(!card?.closingDay||!card?.dueDay) return {month,...invoiceDates(card||{},month)}; const closingMonth=Number(date.slice(8,10))>card.closingDay?shiftMonthKey(month,1):month; const invoiceMonth=card.dueDay>card.closingDay?closingMonth:shiftMonthKey(closingMonth,1); return {month:invoiceMonth,...invoiceDates(card,invoiceMonth)}; };
 const invoicesOf = (card,transactions,payments) => { const map=new Map(); const get=month=>{ if(!map.has(month)) map.set(month,{month,items:[],total:0,paid:0,...invoiceDates(card,month)}); return map.get(month); }; transactions.filter(t=>t.cardId===card.id).forEach(t=>{ const inv=get(invoiceOf(card,t.date).month); inv.items.push(t); inv.total+=t.type==='income'?-t.amount:t.amount; }); payments.filter(p=>p.cardId===card.id).forEach(p=>{ get(p.invoiceMonth).paid+=p.amount; }); return [...map.values()].sort((a,b)=>a.month.localeCompare(b.month)).map(i=>({...i,items:sortTxDesc(i.items),remaining:i.total-i.paid})); };
+const commitmentsOf = (data,days=90) => {
+  const horizon=addDaysISO(today(),days);
+  const items=(data.recurringBills||[]).flatMap(bill=>recurringOccurrencesOf(bill,data.transactions,horizon));
+  (data.cards||[]).filter(card=>card.type!=='benefit').forEach(card=>{
+    invoicesOf(card,data.transactions,data.payments).forEach(invoice=>{
+      if(invoice.remaining<=0.005) return;
+      const dueDate=invoice.dueDate||dueDateForMonth(invoice.month,31);
+      if(dueDate>horizon) return;
+      items.push({id:`invoice:${card.id}:${invoice.month}`,commitmentId:`invoice:${card.id}:${invoice.month}`,source:'invoice',description:`Fatura ${card.name}`,amount:invoice.remaining,total:invoice.total,paid:invoice.paid,category:'Cartão de crédito',frequency:'monthly',variable:false,dueDate,month:invoice.month,invoiceMonth:invoice.month,overdue:dueDate<today(),paymentMethod:'account',cardId:card.id});
+    });
+  });
+  data.transactions.filter(t=>t.type==='expense'&&t.paymentMethod==='account'&&t.date>today()&&t.date<=horizon&&!t.recurringBillId)
+    .forEach(t=>items.push({id:t.id,commitmentId:`transaction:${t.id}`,source:'transaction',description:t.description,amount:t.amount,category:t.category||'Outros',frequency:'once',variable:false,dueDate:t.date,month:t.date.slice(0,7),overdue:false,paymentMethod:'account'}));
+  return items.sort((a,b)=>a.dueDate.localeCompare(b.dueDate)||b.amount-a.amount);
+};
 function loadData(){ try { return { ...seed, ...JSON.parse(localStorage.getItem('monetts-v1') || '{}') }; } catch { return seed; } }
 const hasItems = d => (d.cards?.length || 0) + (d.transactions?.length || 0) + (d.payments?.length || 0) > 0;
 const stripInternal = d => { const { _agentKeys, ...rest } = d || {}; return rest; };
@@ -37,6 +74,11 @@ export default function App(){
   const [selectedCard,setSelectedCard] = useState('');
   const [cardTxFilter,setCardTxFilter] = useState('');
   const [txTab,setTxTab] = useState('current');
+  const [editingBill,setEditingBill] = useState(null);
+  const [payingBill,setPayingBill] = useState(null);
+  const [paymentInvoice,setPaymentInvoice] = useState('');
+  const [commitmentDays,setCommitmentDays] = useState(90);
+  const [commitmentFilter,setCommitmentFilter] = useState('all');
   const [month,setMonth] = useState(monthKey(new Date()));
   const [selectedDate,setSelectedDate] = useState(today());
   const [toast,setToast] = useState('');
@@ -143,9 +185,41 @@ export default function App(){
   const visibleIncome = baseTx.filter(t=>t.type==='income').reduce((s,t)=>s+t.amount,0);
   const futureSpent = futureTx.filter(t=>t.type==='expense').reduce((s,t)=>s+t.amount,0);
   const futureIncome = futureTx.filter(t=>t.type==='income').reduce((s,t)=>s+t.amount,0);
-  const addRecurringBill = form => { if(!form.description.trim()||!(Number(form.amount)>0)||!(Number(form.dueDay)>=1&&Number(form.dueDay)<=31)){notify('Preencha nome, valor e dia de vencimento (1 a 31).');return;} if(form.paymentMethod==='card'&&!form.cardId){notify('Selecione um cartão.');return;} update({recurringBills:[...(data.recurringBills||[]),{id:crypto.randomUUID(),description:form.description.trim(),amount:Number(form.amount),category:form.category||'Outros',dueDay:Number(form.dueDay),paymentMethod:form.paymentMethod,...(form.paymentMethod==='card'?{cardId:form.cardId}:{}),...(form.endMonth?{endMonth:form.endMonth}:{}),active:true}]}); setModal(''); notify('Conta fixa cadastrada.'); };
-  const payRecurringBill = bill => { if(tx.some(t=>t.recurringBillId===bill.id&&t.recurringMonth===bill.month)){notify('Essa conta já está marcada como paga neste mês.');return;} update({transactions:[...tx,{id:crypto.randomUUID(),description:bill.description,amount:Number(bill.amount),type:'expense',category:bill.category||'Outros',date:today(),paymentMethod:bill.paymentMethod==='card'?'card':'account',...(bill.paymentMethod==='card'&&bill.cardId?{cardId:bill.cardId}:{}),recurringBillId:bill.id,recurringMonth:bill.month}]}); notify(`${bill.description} marcada como paga.`); };
-  const deleteRecurringBill = id => { update({recurringBills:(data.recurringBills||[]).filter(b=>b.id!==id)}); notify('Conta fixa removida. Os pagamentos já lançados ficam no histórico.'); };
+  const openNewBill = () => { setEditingBill(null); setModal('recurring'); };
+  const openEditBill = bill => { setEditingBill(bill); setModal('recurring'); };
+  const saveRecurringBill = form => {
+    const frequency=form.frequency||'monthly';
+    if(!form.description.trim()||!(Number(form.amount)>0)){notify('Preencha nome e valor válido.');return;}
+    if(frequency!=='once'&&!(Number(form.dueDay)>=1&&Number(form.dueDay)<=31)){notify('Informe o dia de vencimento (1 a 31).');return;}
+    if(frequency==='yearly'&&!(Number(form.dueMonth)>=1&&Number(form.dueMonth)<=12)){notify('Informe o mês de vencimento.');return;}
+    if(frequency==='once'&&!form.dueDate){notify('Informe a data do compromisso.');return;}
+    if(form.paymentMethod==='card'&&!form.cardId){notify('Selecione um cartão.');return;}
+    const bill={
+      id:editingBill?.id||crypto.randomUUID(),
+      description:form.description.trim(), amount:Number(form.amount), category:form.category||'Outros',
+      frequency, variable:Boolean(form.variable),
+      dueDay:frequency==='once'?Number(form.dueDate.slice(8,10)):Number(form.dueDay),
+      ...(frequency==='yearly'?{dueMonth:Number(form.dueMonth)}:{}),
+      ...(frequency==='once'?{dueDate:form.dueDate}:{}),
+      paymentMethod:form.paymentMethod,
+      ...(form.paymentMethod==='card'?{cardId:form.cardId}:{}),
+      ...(editingBill?.startMonth?{startMonth:editingBill.startMonth}:{}),
+      ...(frequency!=='once'&&form.endMonth?{endMonth:form.endMonth}:{}),
+      active:editingBill?editingBill.active!==false:true,
+    };
+    update({recurringBills:editingBill?(data.recurringBills||[]).map(b=>b.id===bill.id?bill:b):[...(data.recurringBills||[]),bill]});
+    setModal(''); setEditingBill(null);
+    notify(editingBill?'Compromisso atualizado.':'Compromisso cadastrado.');
+  };
+  const payRecurringBill = (bill,amount=Number(bill.amount),date=today()) => {
+    if(tx.some(t=>t.recurringBillId===bill.id&&t.recurringMonth===bill.month)){notify('Esse compromisso já está marcado como pago neste período.');return;}
+    if(!(Number(amount)>0)){notify('Informe um valor válido.');return;}
+    update({transactions:[...tx,{id:crypto.randomUUID(),description:bill.description,amount:Number(amount),type:'expense',category:bill.category||'Outros',date,paymentMethod:bill.paymentMethod==='card'?'card':'account',...(bill.paymentMethod==='card'&&bill.cardId?{cardId:bill.cardId}:{}),recurringBillId:bill.id,recurringMonth:bill.month}]});
+    setPayingBill(null);
+    notify(`${bill.description} marcado como pago.`);
+  };
+  const toggleRecurringBill = bill => { update({recurringBills:(data.recurringBills||[]).map(b=>b.id===bill.id?{...b,active:b.active===false}:b)}); notify(bill.active===false?`${bill.description} reativado.`:`${bill.description} pausado.`); };
+  const deleteRecurringBill = bill => { if(!confirm(`Excluir o compromisso ${bill.description}? Os pagamentos já lançados ficam no histórico.`)) return; update({recurringBills:(data.recurringBills||[]).filter(b=>b.id!==bill.id)}); notify('Compromisso removido. Os pagamentos já lançados ficam no histórico.'); };
   const addTransaction = form => {
     const amount=Number(form.amount); if(!form.description.trim()||!amount||amount<=0){notify('Preencha descrição e valor válido.');return;}
     const id=crypto.randomUUID(); const date=form.date||today();
@@ -172,24 +246,26 @@ export default function App(){
     <main className="main"><header className="topbar"><div className="mobile-heading"><button className="icon-btn mobile-menu-btn" onClick={()=>setDrawerOpen(true)} aria-label="Abrir menu de navegação"><Menu size={20}/></button><div><span className="eyebrow">CONTROLE FINANCEIRO</span><h1>{pageTitle(page)}</h1></div></div><div className="top-actions"><button className="icon-btn" title="Alternar tema" onClick={()=>update({theme:data.theme==='dark'?'light':'dark'})}>{data.theme==='dark'?<Sun size={18}/>:<Moon size={18}/>}</button><button className="primary-btn" onClick={()=>setModal('transaction')}><Plus size={18}/> Nova movimentação</button></div></header>
     {page==='dashboard'&&<><section className="hero-grid"><div className="balance-card"><div className="card-top"><span>Saldo atual da conta principal</span><Wallet size={19}/></div><strong>{money(accountBalance)}</strong><div className="balance-bottom"><span>Saldo projetado</span><b>{money(projected)}</b></div><small>O saldo considera receitas, despesas da conta e pagamentos de faturas registrados.</small></div><div className="stat-card"><span>Receitas do mês</span><strong className="positive">{money(income)}</strong><small><ArrowDownLeft size={14}/> Entradas registradas</small></div><div className="stat-card"><span>Despesas do mês</span><strong className="negative">{money(expenses)}</strong><small><ArrowUpRight size={14}/> Compras e gastos registrados</small></div></section>
     <div className="section-row"><h2>Visão mensal</h2><input type="month" value={month} onChange={e=>setMonth(e.target.value)} /></div><section className="panel-grid"><div className="panel"><div className="panel-heading"><div><h3>Resumo do mês</h3><p>Entradas e saídas registradas</p></div><Activity size={18}/></div><div className="summary-bars"><div><div className="bar-label"><span>Receitas</span><b>{money(income)}</b></div><div className="track"><i className="income-bar" style={{width:`${Math.min(100,income/Math.max(income,expenses,1)*100)}%`}}/></div></div><div><div className="bar-label"><span>Despesas</span><b>{money(expenses)}</b></div><div className="track"><i className="expense-bar" style={{width:`${Math.min(100,expenses/Math.max(income,expenses,1)*100)}%`}}/></div></div></div><div className="net-line"><span>Resultado do mês</span><b className={income-expenses>=0?'positive':'negative'}>{money(income-expenses)}</b></div></div><div className="panel"><div className="panel-heading"><div><h3>Cartões de crédito</h3><p>Saldo em aberto registrado</p></div><CreditCard size={18}/></div><div className="big-number">{money(totalDebt)}</div><p className="muted">Dívida total dos cartões, considerando pagamentos realizados.</p><button className="text-btn" onClick={()=>setPage('cards')}>Ver cartões <ChevronDown size={15}/></button></div></section>
-    <section className="panel"><div className="panel-heading"><div><h3>Contas fixas</h3><p>Próximos vencimentos (internet, aluguel e outras)</p></div><button className="primary-btn" onClick={()=>setModal('recurring')}><Plus size={17}/> Nova conta fixa</button></div>{upcomingBills.length===0?<p className="muted">Nenhuma conta fixa cadastrada. Cadastre internet, aluguel e outras contas mensais para ver os próximos vencimentos e o saldo projetado já descontando elas.</p>:<div>{upcomingBills.map(bill=><div key={bill.id} className="net-line"><span>{bill.description} <small className="muted">· vence {fmtDate(bill.dueDate)}{bill.overdue?' (atrasada)':''} · {bill.paymentMethod==='card'?(cards.find(c=>c.id===bill.cardId)?.name||'cartão'):'conta'}</small></span><span><b className="negative">{money(bill.amount)}</b> <button className="text-btn" onClick={()=>payRecurringBill(bill)}>Marcar paga</button> <button className="icon-btn" title="Remover conta fixa" onClick={()=>deleteRecurringBill(bill.id)}><Trash2 size={15}/></button></span></div>)}</div>}</section>
+    <section className="panel"><div className="panel-heading"><div><h3>Contas e compromissos</h3><p>Próximos vencimentos (internet, aluguel e outras)</p></div><div className="panel-actions"><button className="secondary-btn" onClick={()=>setPage('commitments')}>Ver agenda</button><button className="primary-btn" onClick={openNewBill}><Plus size={17}/> Novo compromisso</button></div></div>{upcomingBills.length===0?<p className="muted">Nenhum compromisso cadastrado. Cadastre internet, aluguel e outras contas para ver os próximos vencimentos e o saldo projetado já descontando elas.</p>:<div>{upcomingBills.map(bill=><div key={bill.id} className="net-line"><span>{bill.description} <small className="muted">· vence {fmtDate(bill.dueDate)}{bill.overdue?' (atrasada)':''} · {bill.paymentMethod==='card'?(cards.find(c=>c.id===bill.cardId)?.name||'cartão'):'conta'}</small></span><span><b className="negative">{money(bill.amount)}</b> <button className="text-btn" onClick={()=>setPayingBill(bill)}>Marcar paga</button></span></div>)}</div>}</section>
     <section className="panel transactions-panel"><div className="panel-heading"><div><h3>Movimentações recentes</h3><p>Últimos lançamentos</p></div><button className="text-btn" onClick={()=>{setCardTxFilter('');setTxTab('current');setPage('transactions');}}>Ver todas</button></div><TransactionList items={sortTxDesc(tx.filter(t=>t.date<=today())).slice(0,5)} cards={cards}/></section></>}
     {page==='transactions'&&<section className="panel"><div className="panel-heading"><div><h3>{filterCard?`Movimentações · ${filterCard.name}`:'Histórico de movimentações'}</h3><p>{filterCard?(filterCard.type==='benefit'?'Só deste cartão: até hoje numa aba, futuras na outra':'Próximas e anteriores, pelo fechamento e vencimento do cartão'):'Até hoje numa aba, futuras na outra, sem misturar'}</p></div><div className="panel-actions">{filterCard&&<button className="secondary-btn" onClick={()=>{setCardTxFilter('');setTxTab('current');}}>Ver todas</button>}<button className="primary-btn" onClick={()=>setModal('transaction')}><Plus size={17}/> Adicionar</button></div></div>{filterCard&&filterCard.type!=='benefit'?<CardInvoices key={filterCard.id} card={filterCard} transactions={tx} payments={data.payments} cards={cards}/>:<>{filterCard&&<div className="card-filter-summary"><span>Total gasto neste cartão <b className="negative">{money(visibleSpent)}</b></span>{visibleIncome>0&&<span>Recargas/entradas <b className="positive">{money(visibleIncome)}</b></span>}<span>{baseTx.length} lançamento{baseTx.length===1?'':'s'}</span></div>}<div className="segmented invoice-tabs"><button type="button" className={txTab==='current'?'selected':''} onClick={()=>setTxTab('current')}>Até hoje</button><button type="button" className={txTab==='future'?'selected':''} onClick={()=>setTxTab('future')}>Futuras{futureTx.length?` (${futureTx.length})`:''}</button></div>{txTab==='future'&&futureTx.length>0&&<div className="card-filter-summary"><span>Total programado <b className="negative">{money(futureSpent)}</b></span>{futureIncome>0&&<span>Entradas programadas <b className="positive">{money(futureIncome)}</b></span>}<span>o mais próximo primeiro</span></div>}<TransactionList grouped items={txTab==='future'?futureTx:currentTx} cards={cards} empty={txTab==='future'?'Nenhum lançamento futuro programado.':filterCard?'Nenhum gasto lançado neste cartão ainda.':'Nenhuma movimentação cadastrada.'}/></>}</section>}
     {page==='calendar'&&<CalendarPage month={month} setMonth={setMonth} selectedDate={selectedDate} setSelectedDate={setSelectedDate} transactions={tx} payments={data.payments} cards={cards} onAdd={()=>setModal('transaction')}/>}
-    {page==='cards'&&<><div className="section-row"><div><h2>Meus cartões</h2><p className="muted">Cadastre apenas o nome e o limite de cada cartão.</p></div><button className="primary-btn" onClick={()=>setModal('card')}><Plus size={17}/> Novo cartão</button></div>{cards.length===0?<Empty title="Nenhum cartão cadastrado" text="Adicione seu primeiro cartão para começar a controlar compras e faturas." action={()=>setModal('card')}/>:<div className="cards-grid">{cards.map(card=>{const isBenefit=card.type==='benefit';const gross=tx.filter(t=>t.cardId===card.id&&t.type==='expense').reduce((s,t)=>s+t.amount,0);const paid=data.payments.filter(p=>p.cardId===card.id).reduce((s,p)=>s+p.amount,0);const recharged=tx.filter(t=>t.cardId===card.id&&t.type==='income').reduce((s,t)=>s+t.amount,0);const benefitBalance=(Number(card.balance)||0)+recharged-gross;const debt=isBenefit?benefitBalance:Math.max(0,gross-paid);const used=isBenefit?Math.max(0,Math.min(card.limit,card.limit-benefitBalance)):Math.min(card.limit,debt);return <div className="credit-card panel" key={card.id} title={`Ver movimentações do ${card.name}`} onClick={()=>{setCardTxFilter(card.id);setTxTab('current');setPage('transactions');}}><div className="credit-card-head"><div className="card-chip"><CreditCard size={20}/></div><button className="icon-btn subtle" onClick={e=>{e.stopPropagation();if(confirm(`Excluir o cartão ${card.name}? As compras já lançadas serão mantidas no histórico, mas deixarão de aparecer vinculadas ao cartão.`))update({cards:cards.filter(c=>c.id!==card.id)});}}><Trash2 size={16}/></button></div><h3>{card.name}</h3><strong className="card-debt">{money(debt)}</strong><span className="muted">{isBenefit?`Saldo do vale${card.rechargeAmount?` · recarga de ${money(card.rechargeAmount)} todo dia ${card.rechargeDay||1}`:''}`:'Em aberto registrado'}</span><div className="track"><i className="card-bar" style={{width:`${Math.min(100,used/Math.max(card.limit,1)*100)}%`}}/></div>{(card.closingDay||card.dueDay)&&<span className="muted">{card.closingDay?`Fecha dia ${card.closingDay}`:''}{card.closingDay&&card.dueDay?' · ':''}{card.dueDay?`Vence dia ${card.dueDay}`:''}</span>}<div className="card-limits"><span>Limite {money(card.limit)}</span><b>Disponível {money(Math.max(0,card.limit-used))}</b></div><div className="card-actions"><button className="secondary-btn" onClick={e=>{e.stopPropagation();setSelectedCard(card.id);setModal('payment');}}>Registrar pagamento</button><button className="text-btn" onClick={e=>{e.stopPropagation();setCardTxFilter(card.id);setTxTab('current');setPage('transactions');}}>Movimentações</button></div></div>})}</div>}</>}
+    {page==='cards'&&<><div className="section-row"><div><h2>Meus cartões</h2><p className="muted">Cadastre apenas o nome e o limite de cada cartão.</p></div><button className="primary-btn" onClick={()=>setModal('card')}><Plus size={17}/> Novo cartão</button></div>{cards.length===0?<Empty title="Nenhum cartão cadastrado" text="Adicione seu primeiro cartão para começar a controlar compras e faturas." action={()=>setModal('card')}/>:<div className="cards-grid">{cards.map(card=>{const isBenefit=card.type==='benefit';const gross=tx.filter(t=>t.cardId===card.id&&t.type==='expense').reduce((s,t)=>s+t.amount,0);const paid=data.payments.filter(p=>p.cardId===card.id).reduce((s,p)=>s+p.amount,0);const recharged=tx.filter(t=>t.cardId===card.id&&t.type==='income').reduce((s,t)=>s+t.amount,0);const benefitBalance=(Number(card.balance)||0)+recharged-gross;const debt=isBenefit?benefitBalance:Math.max(0,gross-paid);const used=isBenefit?Math.max(0,Math.min(card.limit,card.limit-benefitBalance)):Math.min(card.limit,debt);return <div className="credit-card panel" key={card.id} title={`Ver movimentações do ${card.name}`} onClick={()=>{setCardTxFilter(card.id);setTxTab('current');setPage('transactions');}}><div className="credit-card-head"><div className="card-chip"><CreditCard size={20}/></div><button className="icon-btn subtle" onClick={e=>{e.stopPropagation();if(confirm(`Excluir o cartão ${card.name}? As compras já lançadas serão mantidas no histórico, mas deixarão de aparecer vinculadas ao cartão.`))update({cards:cards.filter(c=>c.id!==card.id)});}}><Trash2 size={16}/></button></div><h3>{card.name}</h3><strong className="card-debt">{money(debt)}</strong><span className="muted">{isBenefit?`Saldo do vale${card.rechargeAmount?` · recarga de ${money(card.rechargeAmount)} todo dia ${card.rechargeDay||1}`:''}`:'Em aberto registrado'}</span><div className="track"><i className="card-bar" style={{width:`${Math.min(100,used/Math.max(card.limit,1)*100)}%`}}/></div>{(card.closingDay||card.dueDay)&&<span className="muted">{card.closingDay?`Fecha dia ${card.closingDay}`:''}{card.closingDay&&card.dueDay?' · ':''}{card.dueDay?`Vence dia ${card.dueDay}`:''}</span>}<div className="card-limits"><span>Limite {money(card.limit)}</span><b>Disponível {money(Math.max(0,card.limit-used))}</b></div><div className="card-actions"><button className="secondary-btn" onClick={e=>{e.stopPropagation();setSelectedCard(card.id);setPaymentInvoice('');setModal('payment');}}>Registrar pagamento</button><button className="text-btn" onClick={e=>{e.stopPropagation();setCardTxFilter(card.id);setTxTab('current');setPage('transactions');}}>Movimentações</button></div></div>})}</div>}</>}
+    {page==='commitments'&&<CommitmentsPage data={data} cards={cards} days={commitmentDays} setDays={setCommitmentDays} filter={commitmentFilter} setFilter={setCommitmentFilter} onNew={openNewBill} onEdit={openEditBill} onToggle={toggleRecurringBill} onDelete={deleteRecurringBill} onPayBill={setPayingBill} onPayInvoice={item=>{setSelectedCard(item.cardId);setPaymentInvoice(item.invoiceMonth);setModal('payment');}} onViewCard={item=>{setCardTxFilter(item.cardId);setTxTab('current');setPage('transactions');}}/>}
     {page==='wealth'&&<section className="panel empty-panel"><ChartNoAxesCombined size={32}/><h3>Patrimônio e investimentos</h3><p>Esta área será construída na próxima etapa, com reservas, aplicações, aportes e rendimentos.</p></section>}
-    {page==='more'&&<section className="panel"><h3>Mais ferramentas</h3><div className="more-grid"><button onClick={()=>notify('Módulo de contas fixas será implementado na próxima etapa.')}><CalendarDays/>Contas e compromissos</button><button onClick={()=>notify('Módulo de dívidas será implementado na próxima etapa.')}><Banknote/>Dívidas e empréstimos</button><button onClick={()=>notify('Módulo de metas será implementado na próxima etapa.')}><Target/>Metas financeiras</button><button onClick={()=>notify('Relatórios detalhados serão implementados na próxima etapa.')}><ChartNoAxesCombined/>Relatórios</button><button onClick={()=>setModal('export')}><Settings/>Backup e dados</button>{authState==='cloud'&&<button onClick={logout}><LogOut/>Sair ({syncLabel})</button>}</div></section>}
-    <footer>Monetts <span>•</span> Versão 0.7 <span>•</span> Valores em reais (BRL)</footer></main>
+    {page==='more'&&<section className="panel"><h3>Mais ferramentas</h3><div className="more-grid"><button onClick={()=>setPage('commitments')}><CalendarDays/>Contas e compromissos</button><button onClick={()=>notify('Módulo de dívidas será implementado na próxima etapa.')}><Banknote/>Dívidas e empréstimos</button><button onClick={()=>notify('Módulo de metas será implementado na próxima etapa.')}><Target/>Metas financeiras</button><button onClick={()=>notify('Relatórios detalhados serão implementados na próxima etapa.')}><ChartNoAxesCombined/>Relatórios</button><button onClick={()=>setModal('export')}><Settings/>Backup e dados</button>{authState==='cloud'&&<button onClick={logout}><LogOut/>Sair ({syncLabel})</button>}</div></section>}
+    <footer>Monetts <span>•</span> Versão 0.8 <span>•</span> Valores em reais (BRL)</footer></main>
     <button className="fab" aria-label="Adicionar movimentação" onClick={()=>setModal('transaction')}><Plus/></button>
     {modal==='transaction'&&<TransactionModal cards={cards} initialDate={page==='calendar'?selectedDate:today()} onClose={()=>setModal('')} onSave={addTransaction}/>}
-    {modal==='recurring'&&<RecurringBillModal cards={cards} onClose={()=>setModal('')} onSave={addRecurringBill}/>}
+    {modal==='recurring'&&<RecurringBillModal cards={cards} initial={editingBill} onClose={()=>{setModal('');setEditingBill(null);}} onSave={saveRecurringBill}/>}
+    {payingBill&&<PayCommitmentModal bill={payingBill} onClose={()=>setPayingBill(null)} onSave={(amount,date)=>payRecurringBill(payingBill,amount,date)}/>}
     {modal==='card'&&<CardModal onClose={()=>setModal('')} onSave={addCard}/>}
-    {modal==='payment'&&<PaymentModal cards={cards} transactions={tx} payments={data.payments} initialCard={selectedCard} onClose={()=>setModal('')} onSave={payInvoice}/>}
+    {modal==='payment'&&<PaymentModal cards={cards} transactions={tx} payments={data.payments} initialCard={selectedCard} initialInvoice={paymentInvoice} onClose={()=>setModal('')} onSave={payInvoice}/>}
     {modal==='export'&&<div className="overlay"><div className="modal"><div className="modal-head"><h2>Backup dos dados</h2><button className="icon-btn" onClick={()=>setModal('')}><X/></button></div><p className="muted">Exporte uma cópia JSON dos seus dados. Guarde o arquivo em local seguro.</p><button className="primary-btn full" onClick={()=>{const blob=new Blob([JSON.stringify(stripInternal(data),null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='monetts-backup.json';a.click();URL.revokeObjectURL(a.href);setModal('');notify('Backup exportado.');}}>Exportar backup</button><label className="field">Restaurar backup<input type="file" accept="application/json" onChange={async e=>{try{const parsed=JSON.parse(await e.target.files[0].text());if(!parsed||!Array.isArray(parsed.cards)||!Array.isArray(parsed.transactions)||!Array.isArray(parsed.payments))throw Error();if(confirm('Substituir os dados atuais pelo backup selecionado?')){setData({...seed,...stripInternal(parsed)});setModal('');notify('Backup restaurado.');}}catch{notify('Arquivo de backup inválido.');}}}/></label></div></div>}
     {toast&&<div className="toast"><Check size={16}/>{toast}</div>}
   </div>;
 }
-function pageTitle(p){return ({dashboard:'Visão geral',transactions:'Movimentações',calendar:'Calendário financeiro',cards:'Cartões de crédito',wealth:'Patrimônio',more:'Mais opções'})[p]||'Monetts';}
+function pageTitle(p){return ({dashboard:'Visão geral',transactions:'Movimentações',calendar:'Calendário financeiro',cards:'Cartões de crédito',wealth:'Patrimônio',commitments:'Contas e compromissos',more:'Mais opções'})[p]||'Monetts';}
 function CalendarPage({month,setMonth,selectedDate,setSelectedDate,transactions,payments,cards,onAdd}){
   const [year,monthNumber]=month.split('-').map(Number);
   const firstDay=new Date(year,monthNumber-1,1);
@@ -226,6 +302,69 @@ function CalendarPage({month,setMonth,selectedDate,setSelectedDate,transactions,
   </div>;
 }
 
+function CommitmentsPage({data,cards,days,setDays,filter,setFilter,onNew,onEdit,onToggle,onDelete,onPayBill,onPayInvoice,onViewCard}){
+  const bucket=item=>item.source==='invoice'||item.paymentMethod==='card'?'card':'account';
+  const visible=item=>filter==='all'||bucket(item)===filter;
+  const all90=commitmentsOf(data,90).filter(visible);
+  const items=commitmentsOf(data,days).filter(visible);
+  const totalUntil=n=>all90.filter(item=>item.dueDate<=addDaysISO(today(),n)).reduce((sum,item)=>sum+Number(item.amount||0),0);
+  const overdueToday=all90.filter(item=>item.dueDate<=today()).reduce((sum,item)=>sum+Number(item.amount||0),0);
+  const groups=[
+    ['Vencidos',items.filter(item=>item.dueDate<today())],
+    ['Hoje',items.filter(item=>item.dueDate===today())],
+    ['Próximos 7 dias',items.filter(item=>item.dueDate>today()&&item.dueDate<=addDaysISO(today(),7))],
+    ['Depois',items.filter(item=>item.dueDate>addDaysISO(today(),7))],
+  ].filter(([,list])=>list.length);
+  const sourceLabel=item=>item.source==='invoice'?'Fatura de cartão':item.source==='transaction'?'Lançamento futuro':item.frequency==='yearly'?'Compromisso anual':item.frequency==='once'?'Compromisso único':'Compromisso mensal';
+  const paymentLabel=item=>item.source==='invoice'?'sai da conta':item.paymentMethod==='card'?`no cartão ${cards.find(c=>c.id===item.cardId)?.name||''}`:'na conta';
+  const registered=[...(data.recurringBills||[])].sort((a,b)=>(a.active===false)-(b.active===false)||a.description.localeCompare(b.description));
+  const registeredMeta=bill=>{
+    const when=bill.frequency==='once'?`vence ${bill.dueDate?fmtDate(bill.dueDate):'—'}`:bill.frequency==='yearly'?`todo ano, dia ${bill.dueDay}/${String(bill.dueMonth||'').padStart(2,'0')}`:`todo mês, dia ${bill.dueDay}`;
+    const pay=bill.paymentMethod==='card'?`cartão ${cards.find(c=>c.id===bill.cardId)?.name||''}`:'conta';
+    return `${when} · ${pay}${bill.variable?' · valor variável':''}${bill.endMonth?` · até ${monthShort(bill.endMonth)}`:''}${bill.active===false?' · pausado':''}`;
+  };
+  return <>
+    <div className="section-row"><div><h2>Agenda de compromissos</h2><p className="muted">Contas, faturas e lançamentos futuros numa linha do tempo só, sem duplicar compras do cartão.</p></div><button className="primary-btn" onClick={onNew}><Plus size={17}/> Novo compromisso</button></div>
+    <section className="commitment-summary">
+      <div className="stat-card"><span>Vencidos + hoje</span><strong className={overdueToday>0?'negative':''}>{money(overdueToday)}</strong><small>Precisa de atenção agora</small></div>
+      <div className="stat-card"><span>Até 7 dias</span><strong>{money(totalUntil(7))}</strong><small>Inclui vencidos e hoje</small></div>
+      <div className="stat-card"><span>Até 30 dias</span><strong>{money(totalUntil(30))}</strong><small>Total já comprometido</small></div>
+      <div className="stat-card"><span>Até 90 dias</span><strong>{money(totalUntil(90))}</strong><small>Visão do trimestre</small></div>
+    </section>
+    <div className="commitments-controls">
+      <div className="segmented period-tabs">{[30,60,90].map(n=><button type="button" key={n} className={days===n?'selected':''} onClick={()=>setDays(n)}>{n} dias</button>)}</div>
+      <div className="segmented period-tabs">{[['all','Todos'],['account','Conta'],['card','Cartões']].map(([value,label])=><button type="button" key={value} className={filter===value?'selected':''} onClick={()=>setFilter(value)}>{label}</button>)}</div>
+    </div>
+    <section className="panel">
+      <div className="panel-heading"><div><h3>Próximos vencimentos</h3><p>{items.length} compromisso{items.length===1?'':'s'} nos próximos {days} dias{items.some(i=>i.overdue)?', incluindo vencidos':''}</p></div><CalendarDays size={19}/></div>
+      {items.length===0?<div className="empty-state">Nenhum compromisso neste período. Cadastre aluguel, internet, IPVA ou outro vencimento para acompanhar aqui.</div>:groups.map(([label,list])=><div key={label}>
+        <div className="tx-date-head"><span>{label}</span><b className="negative">{money(list.reduce((sum,item)=>sum+Number(item.amount||0),0))}</b></div>
+        <div className="tx-list">{list.map(item=><div className="commitment-row" key={item.commitmentId}>
+          <div className={`commitment-date${item.overdue?' overdue':item.dueDate===today()?' today':''}`}><b>{item.dueDate.slice(8,10)}</b><small>{new Date(`${item.dueDate}T12:00:00`).toLocaleDateString('pt-BR',{month:'short'}).replace('.','')}</small></div>
+          <div className="tx-info"><b>{item.description}</b><small>{sourceLabel(item)} · {item.category} · {paymentLabel(item)}{item.variable?' · valor estimado':''}{item.source==='invoice'&&item.paid>0?` · total ${money(item.total)}, já pago ${money(item.paid)}`:''}</small></div>
+          <strong className="negative">{money(item.amount)}</strong>
+          <div className="commitment-actions">
+            {item.source==='recurring'&&<button className="secondary-btn compact-btn" onClick={()=>onPayBill(item)}>Marcar paga</button>}
+            {item.source==='invoice'&&<><button className="secondary-btn compact-btn" onClick={()=>onPayInvoice(item)}>Pagar</button><button className="text-btn" onClick={()=>onViewCard(item)}>Ver fatura</button></>}
+            {item.source==='transaction'&&<span className="commitment-tag">Programado</span>}
+          </div>
+        </div>)}</div>
+      </div>)}
+    </section>
+    <section className="panel commitments-registered">
+      <div className="panel-heading"><div><h3>Compromissos cadastrados</h3><p>Edite, pause ou exclua sem mexer nos pagamentos já lançados.</p></div><button className="text-btn" onClick={onNew}><Plus size={15}/> Novo</button></div>
+      {registered.length===0?<p className="muted">Nenhum compromisso recorrente ou único cadastrado ainda.</p>:<div className="tx-list">{registered.map(bill=><div className="commitment-row registered" key={bill.id}>
+        <div className="tx-info"><b>{bill.description}</b><small>{registeredMeta(bill)}</small></div>
+        <strong>{money(bill.amount)}</strong>
+        <div className="commitment-actions">
+          <button className="icon-btn subtle" title="Editar" onClick={()=>onEdit(bill)}><Pencil size={16}/></button>
+          <button className="icon-btn subtle" title={bill.active===false?'Reativar':'Pausar'} onClick={()=>onToggle(bill)}>{bill.active===false?<Play size={16}/>:<Pause size={16}/>}</button>
+          <button className="icon-btn subtle" title="Excluir" onClick={()=>onDelete(bill)}><Trash2 size={16}/></button>
+        </div>
+      </div>)}</div>}
+    </section>
+  </>;
+}
 function CardInvoices({card,transactions,payments,cards}){
   const [tab,setTab]=useState('next');
   const [selected,setSelected]=useState('');
@@ -257,12 +396,62 @@ function TransactionList({items,cards,empty='Nenhuma movimentação por aqui ain
 function Empty({title,text,action}){return <div className="empty-state large"><CreditCard size={30}/><h3>{title}</h3><p>{text}</p><button className="primary-btn" onClick={action}><Plus size={17}/> Adicionar cartão</button></div>}
 function ModalShell({title,onClose,children}){return <div className="overlay" onMouseDown={e=>e.target===e.currentTarget&&onClose()}><div className="modal"><div className="modal-head"><h2>{title}</h2><button className="icon-btn" onClick={onClose}><X size={19}/></button></div>{children}</div></div>}
 function TransactionModal({cards,initialDate=today(),onClose,onSave}){const [type,setType]=useState('expense');const [description,setDescription]=useState('');const [amount,setAmount]=useState('');const [category,setCategory]=useState('Alimentação');const [date,setDate]=useState(initialDate);const [paymentMethod,setPaymentMethod]=useState('account');const [cardId,setCardId]=useState(cards[0]?.id||'');const [installments,setInstallments]=useState('1');return <ModalShell title="Nova movimentação" onClose={onClose}><form onSubmit={e=>{e.preventDefault();onSave({type,description,amount:Number(amount.replace(',','.')),category,date,paymentMethod,cardId,installments});}}><div className="segmented"><button type="button" className={type==='expense'?'selected':''} onClick={()=>setType('expense')}>Despesa</button><button type="button" className={type==='income'?'selected':''} onClick={()=>{setType('income');setPaymentMethod('account');}}>Receita</button></div><label className="field">Descrição<input required value={description} onChange={e=>setDescription(e.target.value)} placeholder="Ex.: Mercado"/></label><label className="field">Valor total (R$)<input required type="number" min="0.01" step="0.01" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="0,00"/></label><div className="form-row"><label className="field">Categoria<select value={category} onChange={e=>setCategory(e.target.value)}>{['Moradia','Alimentação','Transporte','Saúde','Lazer','Compras','Salário','Investimentos','Outros'].map(x=><option key={x}>{x}</option>)}</select></label><label className="field">Data<input type="date" value={date} onChange={e=>setDate(e.target.value)}/></label></div>{type==='expense'&&<><label className="field">Forma de pagamento<select value={paymentMethod} onChange={e=>setPaymentMethod(e.target.value)}><option value="account">Conta principal</option><option value="card" disabled={!cards.length}>Cartão de crédito</option></select></label>{paymentMethod==='card'&&<><label className="field">Selecione o cartão<select required value={cardId} onChange={e=>setCardId(e.target.value)}>{cards.map(c=><option value={c.id} key={c.id}>{c.name} — limite {money(c.limit)}</option>)}</select></label><label className="field">Quantidade de parcelas<select value={installments} onChange={e=>setInstallments(e.target.value)}>{Array.from({length:24},(_,i)=><option value={i+1} key={i+1}>{i+1}x</option>)}</select></label><p className="hint">O valor total será dividido nas faturas mensais futuras. A primeira parcela entra no mês da compra.</p></>}</> }<div className="modal-actions"><button type="button" className="secondary-btn" onClick={onClose}>Cancelar</button><button className="primary-btn" type="submit">Salvar movimentação</button></div></form></ModalShell>}
-function RecurringBillModal({cards,onClose,onSave}){const [description,setDescription]=useState('');const [amount,setAmount]=useState('');const [dueDay,setDueDay]=useState('');const [category,setCategory]=useState('Moradia');const [paymentMethod,setPaymentMethod]=useState('account');const [cardId,setCardId]=useState(cards[0]?.id||'');const [endMonth,setEndMonth]=useState('');return <ModalShell title="Nova conta fixa" onClose={onClose}><form onSubmit={e=>{e.preventDefault();onSave({description,amount:Number(amount.replace(',','.')),dueDay,category,paymentMethod,cardId,endMonth});}}><label className="field">Nome da conta<input required value={description} onChange={e=>setDescription(e.target.value)} placeholder="Ex.: Aluguel, Internet"/></label><label className="field">Valor mensal (R$)<input required type="number" min="0.01" step="0.01" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="0,00"/></label><label className="field">Dia de vencimento<input required type="number" min="1" max="31" step="1" value={dueDay} onChange={e=>setDueDay(e.target.value)} placeholder="Ex.: 10"/></label><label className="field">Categoria<input value={category} onChange={e=>setCategory(e.target.value)} placeholder="Ex.: Moradia"/></label><label className="field">Forma de pagamento<select value={paymentMethod} onChange={e=>setPaymentMethod(e.target.value)}><option value="account">Conta (pix/débito/boleto)</option><option value="card">Cartão de crédito</option></select></label>{paymentMethod==='card'&&<label className="field">Cartão<select value={cardId} onChange={e=>setCardId(e.target.value)}>{cards.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>}<label className="field">Último mês (opcional, para empréstimos)<input type="month" value={endMonth} onChange={e=>setEndMonth(e.target.value)}/></label><p className="hint">A conta aparece nos próximos vencimentos todo mês. Ao marcar como paga, ela vira um lançamento normal, sem duplicar.</p><div className="modal-actions"><button type="button" className="secondary-btn" onClick={onClose}>Cancelar</button><button className="primary-btn">Salvar conta fixa</button></div></form></ModalShell>}
+function RecurringBillModal({cards,initial,onClose,onSave}){
+  const [description,setDescription]=useState(initial?.description||'');
+  const [amount,setAmount]=useState(initial?.amount??'');
+  const [frequency,setFrequency]=useState(initial?.frequency||'monthly');
+  const [dueDay,setDueDay]=useState(initial?.dueDay??'');
+  const [dueMonth,setDueMonth]=useState(initial?.dueMonth??'');
+  const [dueDate,setDueDate]=useState(initial?.dueDate||today());
+  const [variable,setVariable]=useState(Boolean(initial?.variable));
+  const [category,setCategory]=useState(initial?.category||'Moradia');
+  const [paymentMethod,setPaymentMethod]=useState(initial?.paymentMethod||'account');
+  const [cardId,setCardId]=useState(initial?.cardId||cards.find(c=>c.type!=='benefit')?.id||cards[0]?.id||'');
+  const [endMonth,setEndMonth]=useState(initial?.endMonth||'');
+  const months=['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
+  return <ModalShell title={initial?'Editar compromisso':'Novo compromisso'} onClose={onClose}>
+    <form onSubmit={e=>{e.preventDefault();onSave({description,amount:Number(String(amount).replace(',','.')),frequency,dueDay,dueMonth,dueDate,variable,category,paymentMethod,cardId,endMonth});}}>
+      <label className="field">Nome<input required value={description} onChange={e=>setDescription(e.target.value)} placeholder="Ex.: Aluguel, Internet, IPVA"/></label>
+      <div className="form-row">
+        <label className="field">{variable?'Valor estimado (R$)':'Valor (R$)'}<input required type="number" min="0.01" step="0.01" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="0,00"/></label>
+        <label className="field">Frequência<select value={frequency} onChange={e=>setFrequency(e.target.value)}><option value="monthly">Mensal</option><option value="yearly">Anual</option><option value="once">Único</option></select></label>
+      </div>
+      {frequency==='once'
+        ? <label className="field">Data de vencimento<input required type="date" value={dueDate} onChange={e=>setDueDate(e.target.value)}/></label>
+        : <div className="form-row">
+            <label className="field">Dia de vencimento<input required type="number" min="1" max="31" step="1" value={dueDay} onChange={e=>setDueDay(e.target.value)} placeholder="Ex.: 10"/></label>
+            {frequency==='yearly'
+              ? <label className="field">Mês de vencimento<select required value={dueMonth} onChange={e=>setDueMonth(e.target.value)}><option value="">Selecione</option>{months.map((name,i)=><option key={name} value={i+1}>{name}</option>)}</select></label>
+              : <label className="field">Último mês (opcional)<input type="month" value={endMonth} onChange={e=>setEndMonth(e.target.value)}/></label>}
+          </div>}
+      {frequency==='yearly'&&<label className="field">Último ano/mês (opcional)<input type="month" value={endMonth} onChange={e=>setEndMonth(e.target.value)}/></label>}
+      <label className="check-field"><input type="checkbox" checked={variable} onChange={e=>setVariable(e.target.checked)}/> Valor variável — confirmar o valor real ao pagar</label>
+      <label className="field">Categoria<input value={category} onChange={e=>setCategory(e.target.value)} placeholder="Ex.: Moradia"/></label>
+      <label className="field">Forma de pagamento<select value={paymentMethod} onChange={e=>setPaymentMethod(e.target.value)}><option value="account">Conta (pix/débito/boleto)</option><option value="card">Cartão de crédito</option></select></label>
+      {paymentMethod==='card'&&<label className="field">Cartão<select value={cardId} onChange={e=>setCardId(e.target.value)}>{cards.filter(c=>c.type!=='benefit').map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>}
+      <p className="hint">O compromisso entra na agenda junto com faturas e lançamentos futuros, sem duplicar. Ao marcar como pago, ele vira um lançamento normal no histórico.</p>
+      <div className="modal-actions"><button type="button" className="secondary-btn" onClick={onClose}>Cancelar</button><button className="primary-btn">{initial?'Salvar alterações':'Salvar compromisso'}</button></div>
+    </form>
+  </ModalShell>;
+}
+function PayCommitmentModal({bill,onClose,onSave}){
+  const [amount,setAmount]=useState(bill.amount);
+  const [date,setDate]=useState(today());
+  return <ModalShell title={`Pagar ${bill.description}`} onClose={onClose}>
+    <form onSubmit={e=>{e.preventDefault();onSave(Number(String(amount).replace(',','.')),date);}}>
+      <div className="invoice-summary"><small>Vencimento {fmtDate(bill.dueDate)}{bill.overdue?' · atrasado':''}{bill.variable?' · valor estimado':''}</small><strong>{money(bill.amount)}</strong></div>
+      <label className="field">Valor pago (R$)<input required type="number" min="0.01" step="0.01" value={amount} onChange={e=>setAmount(e.target.value)}/></label>
+      <label className="field">Data do pagamento<input required type="date" value={date} onChange={e=>setDate(e.target.value)}/></label>
+      <p className="hint">{bill.variable?'Confira o valor real da conta antes de confirmar. ':' '}O pagamento entra no histórico e este vencimento sai da agenda.</p>
+      <div className="modal-actions"><button type="button" className="secondary-btn" onClick={onClose}>Cancelar</button><button className="primary-btn">Confirmar pagamento</button></div>
+    </form>
+  </ModalShell>;
+}
 function CardModal({onClose,onSave}){const [name,setName]=useState('');const [limit,setLimit]=useState('');const [closingDay,setClosingDay]=useState('');const [dueDay,setDueDay]=useState('');return <ModalShell title="Adicionar cartão" onClose={onClose}><form onSubmit={e=>{e.preventDefault();onSave({name,limit,closingDay,dueDay});}}><label className="field">Nome do cartão<input required value={name} onChange={e=>setName(e.target.value)} placeholder="Ex.: Nubank"/></label><label className="field">Limite total (R$)<input required type="number" min="0.01" step="0.01" value={limit} onChange={e=>setLimit(e.target.value)} placeholder="0,00"/></label><label className="field">Dia de fechamento da fatura<input type="number" min="1" max="31" step="1" value={closingDay} onChange={e=>setClosingDay(e.target.value)} placeholder="Ex.: 21"/></label><label className="field">Dia de vencimento da fatura<input type="number" min="1" max="31" step="1" value={dueDay} onChange={e=>setDueDay(e.target.value)} placeholder="Ex.: 28"/></label><p className="hint">Não solicitamos número, validade, CVV ou outros dados do cartão.</p><div className="modal-actions"><button type="button" className="secondary-btn" onClick={onClose}>Cancelar</button><button className="primary-btn">Salvar cartão</button></div></form></ModalShell>}
-function PaymentModal({cards,transactions,payments,initialCard,onClose,onSave}){
+function PaymentModal({cards,transactions,payments,initialCard,initialInvoice,onClose,onSave}){
   const nextOpen=cardId=>{ const card=cards.find(c=>c.id===cardId); if(!card) return monthKey(new Date()); const inv=invoicesOf(card,transactions,payments); return (inv.find(i=>i.remaining>0.005&&(i.dueDate?i.dueDate>=today():true))||inv.find(i=>i.remaining>0.005)||{}).month||monthKey(new Date()); };
   const [cardId,setCardId]=useState(initialCard||cards[0]?.id||'');
-  const [invoiceMonth,setInvoiceMonth]=useState(()=>nextOpen(initialCard||cards[0]?.id||''));
+  const [invoiceMonth,setInvoiceMonth]=useState(()=>initialInvoice||nextOpen(initialCard||cards[0]?.id||''));
   const [amount,setAmount]=useState(''); const [date,setDate]=useState(today());
   const card=cards.find(c=>c.id===cardId);
   const inv=card?invoicesOf(card,transactions,payments).find(i=>i.month===invoiceMonth):null;

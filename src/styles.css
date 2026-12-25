@@ -63,3 +63,33 @@
 .invoice-head small{display:block;color:var(--muted);font-size:11px;margin-top:4px}
 .invoice-totals{display:flex;gap:16px;flex-wrap:wrap;font-size:11px;color:var(--muted)}
 .invoice-totals b{font-size:13px;color:var(--text)}
+
+
+/* Contas e compromissos */
+.commitment-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:15px;margin-bottom:15px}
+.commitments-controls{display:grid;grid-template-columns:1fr 1fr;gap:15px;margin-bottom:15px}
+.commitments-controls .segmented{margin:0}
+.period-tabs{grid-template-columns:repeat(3,1fr)}
+.commitment-row{display:flex;align-items:center;gap:12px;padding:12px 0;border-top:1px solid var(--line)}
+.commitment-row>strong{font-size:13px;white-space:nowrap}
+.commitment-date{width:44px;height:44px;flex:0 0 auto;border-radius:12px;background:var(--surface2);display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--muted)}
+.commitment-date b{font:800 16px Manrope;color:var(--text);line-height:1}
+.commitment-date small{font-size:9px;text-transform:uppercase;letter-spacing:.6px;margin-top:3px}
+.commitment-date.overdue{background:color-mix(in srgb,var(--red) 16%,var(--surface2))}
+.commitment-date.overdue b{color:var(--red)}
+.commitment-date.today{background:color-mix(in srgb,var(--accent) 20%,var(--surface2))}
+.commitment-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto}
+.compact-btn{padding:8px 11px;font-size:11px}
+.commitment-tag{font-size:10px;font-weight:700;color:var(--muted);background:var(--surface2);border-radius:999px;padding:6px 9px}
+.commitments-registered{margin-top:15px}
+.check-field{display:flex;align-items:center;gap:9px;margin:2px 0 15px;font-size:12px;font-weight:600;color:var(--text)}
+.check-field input{width:17px;height:17px;accent-color:var(--accent)}
+@media(max-width:900px){.commitment-summary{grid-template-columns:1fr 1fr}}
+@media(max-width:720px){
+  .commitments-controls{grid-template-columns:1fr;gap:9px}
+  .commitment-row{flex-wrap:wrap}
+  .commitment-row .tx-info{flex:1 1 calc(100% - 120px)}
+  .commitment-actions{margin-left:56px}
+  .commitment-row.registered .tx-info{flex:1 1 calc(100% - 90px)}
+  .commitment-row.registered .commitment-actions{margin-left:auto}
+}

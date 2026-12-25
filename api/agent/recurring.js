@@ -3,6 +3,7 @@ import {
   applyDeleteRecurringBill,
   applyPatchRecurringBill,
   applyPayRecurringBill,
+  listCommitments,
   listUpcomingBills,
   normalizeDoc,
 } from '../_lib/data.js';
@@ -17,6 +18,7 @@ export default handler(['GET', 'POST', 'PATCH', 'DELETE'], async (req, res) => {
     return sendJson(res, 200, {
       recurringBills: normalizeDoc(data).recurringBills,
       upcomingBills: listUpcomingBills(data),
+      commitments: listCommitments(data),
     });
   }
 
