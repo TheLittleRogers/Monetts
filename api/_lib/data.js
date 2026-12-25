@@ -124,7 +124,7 @@ export function validateTransactionInput(input, cards = [], accounts = []) {
 
   let accountId;
   if (paymentMethod === 'account') {
-    accountId = input.accountId || MAIN_ACCOUNT_ID;
+    accountId = input.accountId || accounts.find((a) => a.id === MAIN_ACCOUNT_ID)?.id || accounts[0]?.id || MAIN_ACCOUNT_ID;
     if (accounts.length && !accounts.some((a) => a.id === accountId)) return { error: 'Conta não encontrada. Informe um accountId válido.' };
   }
   return {
@@ -358,7 +358,7 @@ export function applyCreatePayment(doc, input, { idGen = () => crypto.randomUUID
   if (amount > due + 0.001) {
     return { error: `O pagamento (R$ ${amount.toFixed(2)}) supera o saldo devedor da fatura ${invoiceMonth} (R$ ${due.toFixed(2)}).` };
   }
-  const accountId = input?.accountId || card.accountId || MAIN_ACCOUNT_ID;
+  const accountId = input?.accountId || card.accountId || defaultAccountId(current);
   if (!current.accounts.some((a) => a.id === accountId)) return { error: 'Conta de origem não encontrada.', status: 404 };
   const payment = { id: idGen(), cardId: card.id, invoiceMonth, amount, date, accountId };
   return {
@@ -380,7 +380,7 @@ export function applySetBalance(doc, input) {
   const current = normalizeDoc(doc);
   const balance = Number(input?.balance);
   if (!Number.isFinite(balance)) return { error: 'Informe um saldo válido.' };
-  const accountId = input?.accountId || MAIN_ACCOUNT_ID;
+  const accountId = input?.accountId || defaultAccountId(current);
   if (!current.accounts.some((a) => a.id === accountId)) return { error: 'Conta não encontrada.', status: 404 };
   const next = {
     ...current,
@@ -1011,7 +1011,7 @@ export function applyGoalMovement(doc, input, { idGen = () => crypto.randomUUID(
   if (amount < 0 && Math.abs(amount) > goalSaved(current, goal.id) + 0.005) {
     return { error: 'Resgate maior que o valor guardado nesta meta.' };
   }
-  const accountId = input?.accountId || MAIN_ACCOUNT_ID;
+  const accountId = input?.accountId || defaultAccountId(current);
   if (!current.accounts.some((a) => a.id === accountId)) return { error: 'Conta não encontrada.', status: 404 };
   const movement = {
     id: idGen(), goalId: goal.id, amount, date, accountId,
@@ -1152,7 +1152,7 @@ export function applyInvestmentOperation(doc, input, { idGen = () => crypto.rand
         totalCost: Math.max(0, roundMoney(investment.totalCost - averageCost * quantity)),
         currentPrice: roundMoney(price),
       };
-  const accountId = input?.accountId || MAIN_ACCOUNT_ID;
+  const accountId = input?.accountId || defaultAccountId(current);
   if (!current.accounts.some((a) => a.id === accountId)) return { error: 'Conta não encontrada.', status: 404 };
   const movement = { id: idGen(), investmentId: investment.id, type, quantity, price: roundMoney(price), date, accountId };
   return {
@@ -1228,11 +1228,17 @@ function benefitBalanceOf(doc) {
 // meta e investimento podem ter accountId; sem ele, vale a conta principal
 // (compatível com tudo que foi lançado antes das contas existirem).
 
+export function defaultAccountId(doc) {
+  const { accounts } = normalizeDoc(doc);
+  return accounts.find((a) => a.id === MAIN_ACCOUNT_ID)?.id || accounts[0]?.id || MAIN_ACCOUNT_ID;
+}
+
 export function accountBalanceOf(doc, accountId, today = todayStr()) {
   const { accounts, transactions, payments, goalMovements, investmentMovements } = normalizeDoc(doc);
   const account = accounts.find((a) => a.id === accountId);
   if (!account) return 0;
-  const mine = (item) => (item.accountId || MAIN_ACCOUNT_ID) === accountId;
+  const fallback = defaultAccountId(doc);
+  const mine = (item) => (item.accountId || fallback) === accountId;
   const txFlow = transactions.filter((t) => t.date <= today && mine(t))
     .reduce((s, t) => s + (t.type === 'income' && t.paymentMethod !== 'card' ? t.amount : t.type === 'expense' && t.paymentMethod === 'account' ? -t.amount : 0), 0);
   const paid = payments.filter((pay) => pay.date <= today && mine(pay)).reduce((s, pay) => s + pay.amount, 0);
@@ -1305,19 +1311,36 @@ export function applyPatchAccount(doc, id, patch) {
   };
 }
 
-export function applyDeleteAccount(doc, id) {
+export function applyDeleteAccount(doc, id, targetId) {
   const current = normalizeDoc(doc);
   const account = current.accounts.find((a) => a.id === id);
   if (!account) return { error: 'Conta não encontrada.', status: 404 };
-  if (id === MAIN_ACCOUNT_ID) return { error: 'A conta principal não pode ser excluída; renomeie ela se quiser.' };
-  const inUse = current.transactions.some((t) => t.accountId === id)
-    || current.payments.some((pay) => pay.accountId === id)
-    || current.cards.some((c) => c.accountId === id)
-    || current.goalMovements.some((m) => m.accountId === id)
-    || current.investmentMovements.some((m) => m.accountId === id)
-    || current.recurringBills.some((b) => b.accountId === id);
-  if (inUse) return { error: 'Esta conta tem movimentações ou cartão vinculado. Desvincule e mova os lançamentos antes de excluir.' };
-  return { doc: { ...current, accounts: current.accounts.filter((a) => a.id !== id) }, removed: account };
+  if (current.accounts.length <= 1) return { error: 'Precisa sobrar pelo menos uma conta.' };
+  const target = current.accounts.find((a) => a.id === targetId && a.id !== id)
+    || current.accounts.find((a) => a.id !== id);
+  const move = (items) => items.map((item) => ((item.accountId || defaultAccountId(current)) === id ? { ...item, accountId: target.id } : item));
+  return {
+    doc: {
+      ...current,
+      accounts: current.accounts
+        .filter((a) => a.id !== id)
+        .map((a) => (a.id === target.id
+          ? { ...a, initialBalance: roundMoney((Number(a.initialBalance) || 0) + (Number(account.initialBalance) || 0)) }
+          : a)),
+      transactions: move(current.transactions),
+      payments: move(current.payments),
+      goalMovements: move(current.goalMovements),
+      investmentMovements: move(current.investmentMovements),
+      recurringBills: current.recurringBills.map((b) => (b.accountId === id ? { ...b, accountId: target.id } : b)),
+      cards: current.cards.map((c) => {
+        if (c.accountId !== id) return c;
+        const { accountId, ...rest } = c;
+        return rest;
+      }),
+    },
+    removed: account,
+    movedTo: target,
+  };
 }
 
 // Marca a conta fixa como paga num mês: cria a despesa correspondente (sem duplicar).

@@ -487,8 +487,14 @@ test('contas pessoais: saldos separados, cartão vinculado e total somando', () 
   doc = applyCreatePayment(doc, { cardId: 'nucard', amount: 120, invoiceMonth: '2027-01', date: '2026-12-26' }).doc;
   assert.equal(accountBalanceOf(doc, 'nu', '2026-12-26'), 430);
 
-  assert.ok(applyDeleteAccount(doc, 'nu').error); // tem cartão e movimentações
-  assert.ok(applyDeleteAccount(doc, 'conta-principal').error);
   doc = applyPatchCard(doc, 'nucard', { accountId: null }).doc;
   assert.equal(doc.cards[0].accountId, undefined);
+  // excluir conta move as movimentações pra outra e preserva o total
+  const before = summarize(doc, '2026-12', '2026-12-26').accountBalance;
+  const deleted = applyDeleteAccount(doc, 'nu', 'it');
+  assert.equal(deleted.movedTo.id, 'it');
+  doc = deleted.doc;
+  assert.equal(doc.accounts.some((a) => a.id === 'nu'), false);
+  assert.equal(summarize(doc, '2026-12', '2026-12-26').accountBalance, before);
+  assert.equal(accountBalanceOf(doc, 'it', '2026-12-26'), 550); // 120 + 430 que estavam no Nubank
 });

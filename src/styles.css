@@ -223,3 +223,17 @@
 .account-link-row{display:flex;gap:9px;margin-top:14px;flex-wrap:wrap}
 .account-link-row select{background:var(--surface2);color:var(--text);border:1px solid var(--line);border-radius:9px;padding:10px 12px;font-size:13px}
 @media(max-width:720px){.accounts-grid{grid-template-columns:1fr}}
+
+
+/* Saldo geral, olho, paleta e excluir conta */
+.balance-card-clickable{cursor:pointer}
+.balance-card-actions{display:inline-flex;align-items:center;gap:10px}
+.eye-btn{border:0;background:transparent;color:#c4bbdf;display:grid;place-items:center;padding:2px}
+.eye-btn:hover{color:#fff}
+.account-dot{width:14px;height:14px;border-radius:5px;flex:0 0 auto}
+.account-palette{display:flex;flex-wrap:wrap;gap:8px}
+.color-picker-row{display:flex;align-items:center;gap:10px;margin-top:10px;font-size:11px;color:var(--muted)}
+.color-picker-row input[type="color"]{width:44px;height:32px;border:1px solid var(--line);border-radius:8px;background:var(--surface2);padding:2px;cursor:pointer}
+.account-card{position:relative;cursor:pointer}
+.account-delete-btn{position:absolute;top:14px;right:14px;width:34px;height:34px;border:0;border-radius:10px;background:#ffffff26;color:#fff;display:grid;place-items:center}
+.account-delete-btn:hover{background:#ffffff40}

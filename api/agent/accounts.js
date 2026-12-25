@@ -36,8 +36,8 @@ export default handler(['GET', 'POST', 'PATCH', 'DELETE'], async (req, res) => {
     return sendJson(res, 200, { account: result.account, accounts: listAccounts(result.doc) });
   }
 
-  const result = applyDeleteAccount(data, id);
+  const result = applyDeleteAccount(data, id, queryParams(req).get('targetId') || undefined);
   if (result.error) throw new HttpError(result.status || 400, result.error);
   await saveDoc(result.doc);
-  return sendJson(res, 200, { removed: result.removed, accounts: listAccounts(result.doc) });
+  return sendJson(res, 200, { removed: result.removed, movedTo: result.movedTo, accounts: listAccounts(result.doc) });
 });
