@@ -17,6 +17,9 @@ import {
   applyCreateRecurringBill,
   applyPayRecurringBill,
   listCommitments,
+  accountBalanceOf,
+  applyCreateAccount,
+  applyDeleteAccount,
   applyCreateGoal,
   applyCreateInvestment,
   applyInvestmentOperation,
@@ -457,4 +460,35 @@ test('investimentos e patrimônio: comprar vira ativo, vender volta pra conta', 
   assert.equal(summary.investments.items[0].quantity, 5);
   assert.equal(summary.investments.items[0].totalCost, 192.5);
   assert.equal(buildWealth(doc, '2026-12-27').netWorth, 2035);
+});
+
+
+test('contas pessoais: saldos separados, cartão vinculado e total somando', () => {
+  let doc = { ...emptyDoc(), accounts: [{ id: 'conta-principal', name: 'Conta principal', initialBalance: 100 }] };
+  doc = applyCreateAccount(doc, { name: 'Nubank', initialBalance: 500 }, { idGen: () => 'nu' }).doc;
+  doc = applyCreateAccount(doc, { name: 'Itaú', initialBalance: 200 }, { idGen: () => 'it' }).doc;
+  doc = applyCreateCard(doc, { name: 'Nubank', limit: 800, closingDay: 21, dueDay: 28, accountId: 'nu' }, { idGen: () => 'nucard' }).doc;
+  const add = (input) => { doc = applyCreateTransaction(doc, input).doc; };
+  add({ description: 'Pix recebido', amount: 50, type: 'income', category: 'Outros', date: '2026-12-25', paymentMethod: 'account', accountId: 'nu' });
+  add({ description: 'Mercado débito', amount: 80, type: 'expense', category: 'Alimentação', date: '2026-12-25', paymentMethod: 'account', accountId: 'it' });
+  add({ description: 'Compra crédito', amount: 120, type: 'expense', category: 'Compras', date: '2026-12-25', paymentMethod: 'card', cardId: 'nucard' });
+  add({ description: 'Gasto antigo sem conta', amount: 30, type: 'expense', category: 'Outros', date: '2026-12-25', paymentMethod: 'account' });
+
+  assert.equal(accountBalanceOf(doc, 'nu', '2026-12-25'), 550);
+  assert.equal(accountBalanceOf(doc, 'it', '2026-12-25'), 120);
+  assert.equal(accountBalanceOf(doc, 'conta-principal', '2026-12-25'), 70); // 100 - 30 legado
+  const summary = summarize(doc, '2026-12', '2026-12-25');
+  assert.equal(summary.accountBalance, 740);
+  const nu = summary.accounts.find((a) => a.id === 'nu');
+  assert.equal(nu.creditOpen, 120);
+  assert.equal(nu.cards[0].name, 'Nubank');
+
+  // pagar fatura sai da conta vinculada ao cartão
+  doc = applyCreatePayment(doc, { cardId: 'nucard', amount: 120, invoiceMonth: '2027-01', date: '2026-12-26' }).doc;
+  assert.equal(accountBalanceOf(doc, 'nu', '2026-12-26'), 430);
+
+  assert.ok(applyDeleteAccount(doc, 'nu').error); // tem cartão e movimentações
+  assert.ok(applyDeleteAccount(doc, 'conta-principal').error);
+  doc = applyPatchCard(doc, 'nucard', { accountId: null }).doc;
+  assert.equal(doc.cards[0].accountId, undefined);
 });

@@ -1,7 +1,8 @@
 // Lógica pura do documento do Monetts (sem rede), espelhando as regras do src/App.jsx.
 // Documento: { balance, theme, cards[], transactions[], payments[], _agentKeys? }
 
-export const emptyDoc = () => ({ balance: 0, cards: [], transactions: [], payments: [], recurringBills: [], goals: [], goalMovements: [], investments: [], investmentMovements: [], theme: 'dark' });
+export const MAIN_ACCOUNT_ID = 'conta-principal';
+export const emptyDoc = () => ({ balance: 0, accounts: [{ id: MAIN_ACCOUNT_ID, name: 'Conta principal', initialBalance: 0 }], cards: [], transactions: [], payments: [], recurringBills: [], goals: [], goalMovements: [], investments: [], investmentMovements: [], theme: 'dark' });
 
 export const roundMoney = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -33,6 +34,11 @@ export function normalizeDoc(doc) {
     goalMovements: Array.isArray(base.goalMovements) ? base.goalMovements : [],
     investments: Array.isArray(base.investments) ? base.investments : [],
     investmentMovements: Array.isArray(base.investmentMovements) ? base.investmentMovements : [],
+    accounts: Array.isArray(base.accounts) && base.accounts.length
+      ? base.accounts.map((a) => (a.id === MAIN_ACCOUNT_ID && !a.initialBalance && base.balance
+        ? { ...a, initialBalance: Number(base.balance) || 0 }
+        : a))
+      : [{ id: MAIN_ACCOUNT_ID, name: 'Conta principal', initialBalance: Number(base.balance) || 0 }],
     ...(Array.isArray(base._agentKeys) ? { _agentKeys: base._agentKeys } : {}),
   };
 }
@@ -82,7 +88,7 @@ export function invoiceOf(card, date) {
 
 // Valida e normaliza o payload de criação de movimentação.
 // Retorna { value } ou { error }.
-export function validateTransactionInput(input, cards = []) {
+export function validateTransactionInput(input, cards = [], accounts = []) {
   if (!input || typeof input !== 'object') return { error: 'Payload inválido.' };
   const description = typeof input.description === 'string' ? input.description.trim() : '';
   if (!description) return { error: 'Informe a descrição.' };
@@ -116,6 +122,11 @@ export function validateTransactionInput(input, cards = []) {
     }
   }
 
+  let accountId;
+  if (paymentMethod === 'account') {
+    accountId = input.accountId || MAIN_ACCOUNT_ID;
+    if (accounts.length && !accounts.some((a) => a.id === accountId)) return { error: 'Conta não encontrada. Informe um accountId válido.' };
+  }
   return {
     value: {
       description,
@@ -125,6 +136,7 @@ export function validateTransactionInput(input, cards = []) {
       date,
       paymentMethod,
       ...(cardId ? { cardId, installments } : {}),
+      ...(accountId ? { accountId } : {}),
     },
   };
 }
@@ -132,7 +144,7 @@ export function validateTransactionInput(input, cards = []) {
 // Monta as movimentações (1 ou N parcelas), espelhando addTransaction do App.jsx:
 // total em centavos, base = floor, resto distribuído nas primeiras parcelas.
 export function buildTransactions(value, idGen = () => crypto.randomUUID()) {
-  const { description, amount, type, category, date, paymentMethod, cardId, installments = 1 } = value;
+  const { description, amount, type, category, date, paymentMethod, cardId, accountId, installments = 1 } = value;
   if (type === 'expense' && paymentMethod === 'card') {
     const parentId = idGen();
     const cents = Math.round(amount * 100);
@@ -156,7 +168,7 @@ export function buildTransactions(value, idGen = () => crypto.randomUUID()) {
     // Recarga de cartão benefício: entra no saldo do vale, não na conta.
     return [{ id: idGen(), description, amount, type, category, date, paymentMethod: 'card', cardId }];
   }
-  return [{ id: idGen(), description, amount, type, category, date, paymentMethod: 'account' }];
+  return [{ id: idGen(), description, amount, type, category, date, paymentMethod: 'account', ...(accountId ? { accountId } : {}) }];
 }
 
 const MAX_AGENT_KEYS = 100;
@@ -172,7 +184,7 @@ export function applyCreateTransaction(doc, input, { idempotencyKey, idGen } = {
       return { doc: current, created, duplicate: true };
     }
   }
-  const { value, error } = validateTransactionInput(input, current.cards);
+  const { value, error } = validateTransactionInput(input, current.cards, current.accounts);
   if (error) return { error };
   const created = buildTransactions(value, idGen);
   const next = { ...current, transactions: [...current.transactions, ...created] };
@@ -254,6 +266,7 @@ export function applyCreateCard(doc, input, { idGen = () => crypto.randomUUID() 
     ...(input?.rechargeAmount !== undefined ? { rechargeAmount: roundMoney(input.rechargeAmount) } : {}),
     ...(input?.rechargeDay !== undefined && validDay(input.rechargeDay) ? { rechargeDay: validDay(input.rechargeDay) } : {}),
     ...(input?.balance !== undefined ? { balance: roundMoney(input.balance) } : {}),
+    ...(input?.accountId && current.accounts.some((a) => a.id === input.accountId) ? { accountId: input.accountId } : {}),
   };
   return { doc: { ...current, cards: [...current.cards, card] }, card, duplicate: false };
 }
@@ -305,6 +318,11 @@ export function applyPatchCard(doc, id, patch) {
       updated[field] = day;
     }
   }
+  if (patch.accountId !== undefined) {
+    if (patch.accountId === null || patch.accountId === '') delete updated.accountId;
+    else if (current.accounts.some((a) => a.id === patch.accountId)) updated.accountId = patch.accountId;
+    else return { error: 'Conta não encontrada para vincular o cartão.', status: 404 };
+  }
   const cards = [...current.cards];
   cards[index] = updated;
   return { doc: { ...current, cards }, card: updated };
@@ -340,7 +358,9 @@ export function applyCreatePayment(doc, input, { idGen = () => crypto.randomUUID
   if (amount > due + 0.001) {
     return { error: `O pagamento (R$ ${amount.toFixed(2)}) supera o saldo devedor da fatura ${invoiceMonth} (R$ ${due.toFixed(2)}).` };
   }
-  const payment = { id: idGen(), cardId: card.id, invoiceMonth, amount, date };
+  const accountId = input?.accountId || card.accountId || MAIN_ACCOUNT_ID;
+  if (!current.accounts.some((a) => a.id === accountId)) return { error: 'Conta de origem não encontrada.', status: 404 };
+  const payment = { id: idGen(), cardId: card.id, invoiceMonth, amount, date, accountId };
   return {
     doc: { ...current, payments: [...current.payments, payment] },
     payment,
@@ -360,7 +380,13 @@ export function applySetBalance(doc, input) {
   const current = normalizeDoc(doc);
   const balance = Number(input?.balance);
   if (!Number.isFinite(balance)) return { error: 'Informe um saldo válido.' };
-  const next = { ...current, balance: roundMoney(balance) };
+  const accountId = input?.accountId || MAIN_ACCOUNT_ID;
+  if (!current.accounts.some((a) => a.id === accountId)) return { error: 'Conta não encontrada.', status: 404 };
+  const next = {
+    ...current,
+    balance: roundMoney(balance),
+    accounts: current.accounts.map((a) => (a.id === accountId ? { ...a, initialBalance: roundMoney(balance) } : a)),
+  };
   return { doc: next, balance: next.balance };
 }
 
@@ -385,6 +411,7 @@ export function cardsSummary(doc) {
       const balance = roundMoney((Number(card.balance) || 0) + recharged - spent);
       return {
         id: card.id, name: card.name, type: 'benefit', limit: roundMoney(card.limit),
+        ...(card.accountId ? { accountId: card.accountId } : {}),
         balance, open: 0, available: balance,
         ...(card.rechargeAmount !== undefined ? { rechargeAmount: card.rechargeAmount } : {}),
         ...(card.rechargeDay ? { rechargeDay: card.rechargeDay } : {}),
@@ -397,6 +424,7 @@ export function cardsSummary(doc) {
     return {
       id: card.id,
       name: card.name,
+      ...(card.accountId ? { accountId: card.accountId } : {}),
       limit: roundMoney(card.limit),
       open: roundMoney(open),
       available: roundMoney(Math.max(0, card.limit - used)),
@@ -408,13 +436,13 @@ export function cardsSummary(doc) {
 
 // Resumo espelhando as fórmulas do dashboard do App.jsx.
 export function summarize(doc, month = todayStr().slice(0, 7), today = todayStr()) {
-  const { balance, cards, transactions: tx, payments, goalMovements, investmentMovements } = normalizeDoc(doc);
+  const { accounts, cards, transactions: tx, payments, goalMovements, investmentMovements } = normalizeDoc(doc);
   const upcomingBills = listUpcomingBills(doc, today);
   const monthTx = tx.filter((t) => t.date?.slice(0, 7) === month);
   const income = monthTx.filter((t) => t.type === 'income' && t.paymentMethod !== 'card').reduce((s, t) => s + t.amount, 0);
   const expenses = monthTx.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
   const accountBalance =
-    balance +
+    accounts.reduce((s, a) => s + (Number(a.initialBalance) || 0), 0) +
     tx
       .filter((t) => t.date <= today)
       .reduce((s, t) => s + (t.type === 'income' && t.paymentMethod !== 'card' ? t.amount : t.type === 'expense' && t.paymentMethod === 'account' ? -t.amount : 0), 0) -
@@ -455,6 +483,7 @@ export function summarize(doc, month = todayStr().slice(0, 7), today = todayStr(
     goals: listGoals(doc, today),
     investments: listInvestments(doc),
     wealth: buildWealth(doc, today, accountBalance),
+    accounts: listAccounts(doc, today),
   };
 }
 
@@ -520,6 +549,7 @@ function validateRecurringInput(input, cards, partial = false) {
       value.dueDay = dueDay;
     }
   }
+  if (input?.accountId !== undefined) value.accountId = input.accountId || null;
   if (input?.variable !== undefined) value.variable = Boolean(input.variable);
   else if (!partial) value.variable = false;
   if (input?.kind !== undefined) {
@@ -659,6 +689,7 @@ function recurringOccurrences(bill, transactions, today, horizon) {
         month,
         overdue: dueDate < today,
         paymentMethod: bill.paymentMethod === 'card' ? 'card' : 'account',
+        ...(bill.paymentMethod !== 'card' ? { accountId: bill.accountId || MAIN_ACCOUNT_ID } : {}),
         ...(bill.cardId ? { cardId: bill.cardId } : {}),
         ...(bill.endMonth ? { endMonth: bill.endMonth } : {}),
       };
@@ -980,8 +1011,10 @@ export function applyGoalMovement(doc, input, { idGen = () => crypto.randomUUID(
   if (amount < 0 && Math.abs(amount) > goalSaved(current, goal.id) + 0.005) {
     return { error: 'Resgate maior que o valor guardado nesta meta.' };
   }
+  const accountId = input?.accountId || MAIN_ACCOUNT_ID;
+  if (!current.accounts.some((a) => a.id === accountId)) return { error: 'Conta não encontrada.', status: 404 };
   const movement = {
-    id: idGen(), goalId: goal.id, amount, date,
+    id: idGen(), goalId: goal.id, amount, date, accountId,
     ...(typeof input?.note === 'string' && input.note.trim() ? { note: input.note.trim().slice(0, 200) } : {}),
   };
   return { doc: { ...current, goalMovements: [...current.goalMovements, movement] }, movement };
@@ -1119,7 +1152,9 @@ export function applyInvestmentOperation(doc, input, { idGen = () => crypto.rand
         totalCost: Math.max(0, roundMoney(investment.totalCost - averageCost * quantity)),
         currentPrice: roundMoney(price),
       };
-  const movement = { id: idGen(), investmentId: investment.id, type, quantity, price: roundMoney(price), date };
+  const accountId = input?.accountId || MAIN_ACCOUNT_ID;
+  if (!current.accounts.some((a) => a.id === accountId)) return { error: 'Conta não encontrada.', status: 404 };
+  const movement = { id: idGen(), investmentId: investment.id, type, quantity, price: roundMoney(price), date, accountId };
   return {
     doc: {
       ...current,
@@ -1184,6 +1219,105 @@ function benefitBalanceOf(doc) {
     const expenses = transactions.filter((t) => t.type === 'expense' && t.cardId === card.id).reduce((s, t) => s + t.amount, 0);
     return sum + (Number(card.balance) || 0) + recharges - expenses;
   }, 0);
+}
+
+// ---------- Contas pessoais (estilo open finance, manual) ----------
+// Conta: { id, name, color?, initialBalance, createdAt? }
+// Cartão de crédito pode ter accountId (ex.: cartão Nubank dentro da conta
+// Nubank). Movimentação de débito/Pix, pagamento de fatura, compromisso,
+// meta e investimento podem ter accountId; sem ele, vale a conta principal
+// (compatível com tudo que foi lançado antes das contas existirem).
+
+export function accountBalanceOf(doc, accountId, today = todayStr()) {
+  const { accounts, transactions, payments, goalMovements, investmentMovements } = normalizeDoc(doc);
+  const account = accounts.find((a) => a.id === accountId);
+  if (!account) return 0;
+  const mine = (item) => (item.accountId || MAIN_ACCOUNT_ID) === accountId;
+  const txFlow = transactions.filter((t) => t.date <= today && mine(t))
+    .reduce((s, t) => s + (t.type === 'income' && t.paymentMethod !== 'card' ? t.amount : t.type === 'expense' && t.paymentMethod === 'account' ? -t.amount : 0), 0);
+  const paid = payments.filter((pay) => pay.date <= today && mine(pay)).reduce((s, pay) => s + pay.amount, 0);
+  const goals = goalMovements.filter((m) => m.date <= today && mine(m)).reduce((s, m) => s + m.amount, 0);
+  const investments = investmentMovements.filter((m) => m.date <= today && mine(m))
+    .reduce((s, m) => s + (m.type === 'buy' ? m.quantity * m.price : -m.quantity * m.price), 0);
+  return roundMoney((Number(account.initialBalance) || 0) + txFlow - paid - goals - investments);
+}
+
+export function listAccounts(doc, today = todayStr()) {
+  const { accounts, cards } = normalizeDoc(doc);
+  const summary = cardsSummary(doc);
+  return accounts.map((account) => {
+    const linked = summary.filter((c) => c.accountId === account.id);
+    return {
+      ...account,
+      balance: accountBalanceOf(doc, account.id, today),
+      cards: linked,
+      creditOpen: roundMoney(linked.filter((c) => c.type !== 'benefit').reduce((s, c) => s + c.open, 0)),
+      creditLimit: roundMoney(linked.filter((c) => c.type !== 'benefit').reduce((s, c) => s + c.limit, 0)),
+    };
+  });
+}
+
+function validateAccountInput(input, partial = false) {
+  const value = {};
+  if (!partial || input?.name !== undefined) {
+    const name = typeof input?.name === 'string' ? input.name.trim() : '';
+    if (!name) return { error: 'Informe o nome da conta (ex.: Nubank).' };
+    value.name = name.slice(0, 80);
+  }
+  if (input?.initialBalance !== undefined) {
+    const initial = Number(input.initialBalance);
+    if (!Number.isFinite(initial)) return { error: 'Saldo inicial inválido.' };
+    value.initialBalance = roundMoney(initial);
+  }
+  if (input?.color !== undefined) {
+    value.color = typeof input.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(input.color) ? input.color : null;
+  }
+  return { value };
+}
+
+export function applyCreateAccount(doc, input, { idGen = () => crypto.randomUUID(), today = todayStr() } = {}) {
+  const current = normalizeDoc(doc);
+  const { value, error } = validateAccountInput(input || {});
+  if (error) return { error };
+  if (current.accounts.some((a) => a.name.toLowerCase() === value.name.toLowerCase())) {
+    return { error: `Já existe uma conta chamada ${value.name}.` };
+  }
+  const account = { id: idGen(), initialBalance: 0, createdAt: today, ...value };
+  if (!account.color) delete account.color;
+  return { doc: { ...current, accounts: [...current.accounts, account] }, account };
+}
+
+export function applyPatchAccount(doc, id, patch) {
+  const current = normalizeDoc(doc);
+  const account = current.accounts.find((a) => a.id === id);
+  if (!account) return { error: 'Conta não encontrada.', status: 404 };
+  const { value, error } = validateAccountInput(patch || {}, true);
+  if (error) return { error };
+  const updated = { ...account, ...value };
+  if (!updated.color) delete updated.color;
+  return {
+    doc: {
+      ...current,
+      ...(id === MAIN_ACCOUNT_ID && value.initialBalance !== undefined ? { balance: value.initialBalance } : {}),
+      accounts: current.accounts.map((a) => (a.id === id ? updated : a)),
+    },
+    account: updated,
+  };
+}
+
+export function applyDeleteAccount(doc, id) {
+  const current = normalizeDoc(doc);
+  const account = current.accounts.find((a) => a.id === id);
+  if (!account) return { error: 'Conta não encontrada.', status: 404 };
+  if (id === MAIN_ACCOUNT_ID) return { error: 'A conta principal não pode ser excluída; renomeie ela se quiser.' };
+  const inUse = current.transactions.some((t) => t.accountId === id)
+    || current.payments.some((pay) => pay.accountId === id)
+    || current.cards.some((c) => c.accountId === id)
+    || current.goalMovements.some((m) => m.accountId === id)
+    || current.investmentMovements.some((m) => m.accountId === id)
+    || current.recurringBills.some((b) => b.accountId === id);
+  if (inUse) return { error: 'Esta conta tem movimentações ou cartão vinculado. Desvincule e mova os lançamentos antes de excluir.' };
+  return { doc: { ...current, accounts: current.accounts.filter((a) => a.id !== id) }, removed: account };
 }
 
 // Marca a conta fixa como paga num mês: cria a despesa correspondente (sem duplicar).
