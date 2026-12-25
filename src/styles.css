@@ -170,3 +170,6 @@
 .pie-purchase{display:flex;align-items:center;gap:12px;padding:8px 0;border-top:1px dashed var(--line)}
 .pie-purchase strong{font-size:12px;white-space:nowrap}
 @media(max-width:820px){.pie-layout{grid-template-columns:1fr}.pie-chart-wrap{width:min(78vw,300px)}}
+
+.pie-chart,.pie-segment{outline:none;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
+.pie-chart:focus,.pie-segment:focus{outline:none}
