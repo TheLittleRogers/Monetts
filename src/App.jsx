@@ -56,6 +56,36 @@ const commitmentsOf = (data,days=90) => {
     .forEach(t=>items.push({id:t.id,commitmentId:`transaction:${t.id}`,source:'transaction',description:t.description,amount:t.amount,category:t.category||'Outros',frequency:'once',variable:false,dueDate:t.date,month:t.date.slice(0,7),overdue:false,paymentMethod:'account'}));
   return items.sort((a,b)=>a.dueDate.localeCompare(b.dueDate)||b.amount-a.amount);
 };
+const monthsInclusive = (from,to) => { const [fy,fm]=from.split('-').map(Number); const [ty,tm]=to.split('-').map(Number); return Math.max(0,(ty-fy)*12+(tm-fm)+1); };
+const debtsOf = data => {
+  const agenda=commitmentsOf(data,370);
+  const items=[];
+  (data.cards||[]).filter(card=>card.type!=='benefit').forEach(card=>{
+    const gross=data.transactions.filter(t=>t.cardId===card.id&&t.type==='expense').reduce((sum,t)=>sum+t.amount,0);
+    const paid=data.payments.filter(pay=>pay.cardId===card.id).reduce((sum,pay)=>sum+pay.amount,0);
+    const open=Math.max(0,gross-paid);
+    if(open<=0.005) return;
+    const nextInvoice=agenda.find(i=>i.source==='invoice'&&i.cardId===card.id);
+    items.push({id:`card:${card.id}`,source:'card',card,name:card.name,remaining:open,limit:card.limit,available:Math.max(0,card.limit-Math.min(card.limit,open)),nextDueDate:nextInvoice?.dueDate||null,nextAmount:nextInvoice?.amount??null,invoiceMonth:nextInvoice?.invoiceMonth||null,overdue:Boolean(nextInvoice?.overdue),monthlyAmount:nextInvoice?.amount??null,nextInvoice});
+  });
+  (data.recurringBills||[]).filter(bill=>bill.kind==='debt'||/empr[eé]stimo/i.test(bill.category||'')).forEach(bill=>{
+    const paidTx=data.transactions.filter(t=>t.recurringBillId===bill.id);
+    const paidMonths=new Set(paidTx.map(t=>t.recurringMonth));
+    let nextMonth=bill.startMonth&&bill.startMonth>today().slice(0,7)?bill.startMonth:today().slice(0,7);
+    while(paidMonths.has(nextMonth)) nextMonth=shiftMonthKey(nextMonth,1);
+    if(bill.endMonth&&nextMonth>bill.endMonth) return;
+    let remainingInstallments=null;
+    if(bill.endMonth) remainingInstallments=monthsInclusive(nextMonth,bill.endMonth);
+    else if(bill.totalInstallments) remainingInstallments=Math.max(0,bill.totalInstallments-paidTx.length);
+    if(remainingInstallments===0) return;
+    const nextDueDate=dueDateForMonth(nextMonth,bill.dueDay);
+    items.push({id:`loan:${bill.id}`,source:'loan',bill,name:bill.description,remaining:remainingInstallments===null?null:bill.amount*remainingInstallments,installmentAmount:Number(bill.amount),remainingInstallments,paidInstallments:paidTx.length,paidAmount:paidTx.reduce((sum,t)=>sum+t.amount,0),nextDueDate,nextAmount:Number(bill.amount),nextMonth,endMonth:bill.endMonth||null,overdue:nextDueDate<today(),paused:bill.active===false,monthlyAmount:Number(bill.amount),occurrence:{...bill,month:nextMonth,dueDate:nextDueDate,overdue:nextDueDate<today()}});
+  });
+  items.sort((a,b)=>String(a.nextDueDate||'9999').localeCompare(String(b.nextDueDate||'9999'))||(b.remaining||0)-(a.remaining||0));
+  const cardsTotal=items.filter(i=>i.source==='card').reduce((sum,i)=>sum+i.remaining,0);
+  const loansTotalKnown=items.filter(i=>i.source==='loan'&&i.remaining!==null).reduce((sum,i)=>sum+i.remaining,0);
+  return {items,cardsTotal,loansTotalKnown,totalKnown:cardsTotal+loansTotalKnown,monthlyLoans:items.filter(i=>i.source==='loan'&&!i.paused).reduce((sum,i)=>sum+i.installmentAmount,0),nextDue:items.find(i=>i.nextDueDate)||null};
+};
 function loadData(){ try { return { ...seed, ...JSON.parse(localStorage.getItem('monetts-v1') || '{}') }; } catch { return seed; } }
 const hasItems = d => (d.cards?.length || 0) + (d.transactions?.length || 0) + (d.payments?.length || 0) > 0;
 const stripInternal = d => { const { _agentKeys, ...rest } = d || {}; return rest; };
@@ -204,6 +234,8 @@ export default function App(){
       paymentMethod:form.paymentMethod,
       ...(form.paymentMethod==='card'?{cardId:form.cardId}:{}),
       ...(editingBill?.startMonth?{startMonth:editingBill.startMonth}:{}),
+      ...(editingBill?.kind&&frequency==='monthly'?{kind:editingBill.kind}:{}),
+      ...(editingBill?.totalInstallments&&frequency==='monthly'?{totalInstallments:editingBill.totalInstallments}:{}),
       ...(frequency!=='once'&&form.endMonth?{endMonth:form.endMonth}:{}),
       active:editingBill?editingBill.active!==false:true,
     };
@@ -220,6 +252,15 @@ export default function App(){
   };
   const toggleRecurringBill = bill => { update({recurringBills:(data.recurringBills||[]).map(b=>b.id===bill.id?{...b,active:b.active===false}:b)}); notify(bill.active===false?`${bill.description} reativado.`:`${bill.description} pausado.`); };
   const deleteRecurringBill = bill => { if(!confirm(`Excluir o compromisso ${bill.description}? Os pagamentos já lançados ficam no histórico.`)) return; update({recurringBills:(data.recurringBills||[]).filter(b=>b.id!==bill.id)}); notify('Compromisso removido. Os pagamentos já lançados ficam no histórico.'); };
+  const addDebt = form => {
+    const installments=Math.max(1,Number(form.installments)||0);
+    if(!form.description.trim()||!(Number(form.amount)>0)||!installments||!(Number(form.dueDay)>=1&&Number(form.dueDay)<=31)||!form.startMonth){notify('Preencha nome, parcela, quantidade, dia e primeiro vencimento.');return;}
+    if(form.paymentMethod==='card'&&!form.cardId){notify('Selecione um cartão.');return;}
+    const bill={id:crypto.randomUUID(),description:form.description.trim(),amount:Number(form.amount),category:'Empréstimos',kind:'debt',frequency:'monthly',variable:false,totalInstallments:installments,dueDay:Number(form.dueDay),startMonth:form.startMonth,endMonth:shiftMonthKey(form.startMonth,installments-1),paymentMethod:form.paymentMethod,...(form.paymentMethod==='card'?{cardId:form.cardId}:{}),active:true};
+    update({recurringBills:[...(data.recurringBills||[]),bill]});
+    setModal('');
+    notify('Dívida cadastrada. Ela também entra na agenda de compromissos.');
+  };
   const addTransaction = form => {
     const amount=Number(form.amount); if(!form.description.trim()||!amount||amount<=0){notify('Preencha descrição e valor válido.');return;}
     const id=crypto.randomUUID(); const date=form.date||today();
@@ -252,20 +293,22 @@ export default function App(){
     {page==='calendar'&&<CalendarPage month={month} setMonth={setMonth} selectedDate={selectedDate} setSelectedDate={setSelectedDate} transactions={tx} payments={data.payments} cards={cards} onAdd={()=>setModal('transaction')}/>}
     {page==='cards'&&<><div className="section-row"><div><h2>Meus cartões</h2><p className="muted">Cadastre apenas o nome e o limite de cada cartão.</p></div><button className="primary-btn" onClick={()=>setModal('card')}><Plus size={17}/> Novo cartão</button></div>{cards.length===0?<Empty title="Nenhum cartão cadastrado" text="Adicione seu primeiro cartão para começar a controlar compras e faturas." action={()=>setModal('card')}/>:<div className="cards-grid">{cards.map(card=>{const isBenefit=card.type==='benefit';const gross=tx.filter(t=>t.cardId===card.id&&t.type==='expense').reduce((s,t)=>s+t.amount,0);const paid=data.payments.filter(p=>p.cardId===card.id).reduce((s,p)=>s+p.amount,0);const recharged=tx.filter(t=>t.cardId===card.id&&t.type==='income').reduce((s,t)=>s+t.amount,0);const benefitBalance=(Number(card.balance)||0)+recharged-gross;const debt=isBenefit?benefitBalance:Math.max(0,gross-paid);const used=isBenefit?Math.max(0,Math.min(card.limit,card.limit-benefitBalance)):Math.min(card.limit,debt);return <div className="credit-card panel" key={card.id} title={`Ver movimentações do ${card.name}`} onClick={()=>{setCardTxFilter(card.id);setTxTab('current');setPage('transactions');}}><div className="credit-card-head"><div className="card-chip"><CreditCard size={20}/></div><button className="icon-btn subtle" onClick={e=>{e.stopPropagation();if(confirm(`Excluir o cartão ${card.name}? As compras já lançadas serão mantidas no histórico, mas deixarão de aparecer vinculadas ao cartão.`))update({cards:cards.filter(c=>c.id!==card.id)});}}><Trash2 size={16}/></button></div><h3>{card.name}</h3><strong className="card-debt">{money(debt)}</strong><span className="muted">{isBenefit?`Saldo do vale${card.rechargeAmount?` · recarga de ${money(card.rechargeAmount)} todo dia ${card.rechargeDay||1}`:''}`:'Em aberto registrado'}</span><div className="track"><i className="card-bar" style={{width:`${Math.min(100,used/Math.max(card.limit,1)*100)}%`}}/></div>{(card.closingDay||card.dueDay)&&<span className="muted">{card.closingDay?`Fecha dia ${card.closingDay}`:''}{card.closingDay&&card.dueDay?' · ':''}{card.dueDay?`Vence dia ${card.dueDay}`:''}</span>}<div className="card-limits"><span>Limite {money(card.limit)}</span><b>Disponível {money(Math.max(0,card.limit-used))}</b></div><div className="card-actions"><button className="secondary-btn" onClick={e=>{e.stopPropagation();setSelectedCard(card.id);setPaymentInvoice('');setModal('payment');}}>Registrar pagamento</button><button className="text-btn" onClick={e=>{e.stopPropagation();setCardTxFilter(card.id);setTxTab('current');setPage('transactions');}}>Movimentações</button></div></div>})}</div>}</>}
     {page==='commitments'&&<CommitmentsPage data={data} cards={cards} days={commitmentDays} setDays={setCommitmentDays} filter={commitmentFilter} setFilter={setCommitmentFilter} onNew={openNewBill} onEdit={openEditBill} onToggle={toggleRecurringBill} onDelete={deleteRecurringBill} onPayBill={setPayingBill} onPayInvoice={item=>{setSelectedCard(item.cardId);setPaymentInvoice(item.invoiceMonth);setModal('payment');}} onViewCard={item=>{setCardTxFilter(item.cardId);setTxTab('current');setPage('transactions');}}/>}
+    {page==='debts'&&<DebtsPage data={data} cards={cards} onNew={()=>setModal('debt')} onEdit={openEditBill} onPayBill={setPayingBill} onPayInvoice={item=>{setSelectedCard(item.cardId);setPaymentInvoice(item.invoiceMonth);setModal('payment');}} onViewCard={item=>{setCardTxFilter(item.cardId);setTxTab('current');setPage('transactions');}} onAgenda={()=>setPage('commitments')}/>}
     {page==='wealth'&&<section className="panel empty-panel"><ChartNoAxesCombined size={32}/><h3>Patrimônio e investimentos</h3><p>Esta área será construída na próxima etapa, com reservas, aplicações, aportes e rendimentos.</p></section>}
-    {page==='more'&&<section className="panel"><h3>Mais ferramentas</h3><div className="more-grid"><button onClick={()=>setPage('commitments')}><CalendarDays/>Contas e compromissos</button><button onClick={()=>notify('Módulo de dívidas será implementado na próxima etapa.')}><Banknote/>Dívidas e empréstimos</button><button onClick={()=>notify('Módulo de metas será implementado na próxima etapa.')}><Target/>Metas financeiras</button><button onClick={()=>notify('Relatórios detalhados serão implementados na próxima etapa.')}><ChartNoAxesCombined/>Relatórios</button><button onClick={()=>setModal('export')}><Settings/>Backup e dados</button>{authState==='cloud'&&<button onClick={logout}><LogOut/>Sair ({syncLabel})</button>}</div></section>}
-    <footer>Monetts <span>•</span> Versão 0.8 <span>•</span> Valores em reais (BRL)</footer></main>
+    {page==='more'&&<section className="panel"><h3>Mais ferramentas</h3><div className="more-grid"><button onClick={()=>setPage('commitments')}><CalendarDays/>Contas e compromissos</button><button onClick={()=>setPage('debts')}><Banknote/>Dívidas e empréstimos</button><button onClick={()=>notify('Módulo de metas será implementado na próxima etapa.')}><Target/>Metas financeiras</button><button onClick={()=>notify('Relatórios detalhados serão implementados na próxima etapa.')}><ChartNoAxesCombined/>Relatórios</button><button onClick={()=>setModal('export')}><Settings/>Backup e dados</button>{authState==='cloud'&&<button onClick={logout}><LogOut/>Sair ({syncLabel})</button>}</div></section>}
+    <footer>Monetts <span>•</span> Versão 0.9 <span>•</span> Valores em reais (BRL)</footer></main>
     <button className="fab" aria-label="Adicionar movimentação" onClick={()=>setModal('transaction')}><Plus/></button>
     {modal==='transaction'&&<TransactionModal cards={cards} initialDate={page==='calendar'?selectedDate:today()} onClose={()=>setModal('')} onSave={addTransaction}/>}
     {modal==='recurring'&&<RecurringBillModal cards={cards} initial={editingBill} onClose={()=>{setModal('');setEditingBill(null);}} onSave={saveRecurringBill}/>}
     {payingBill&&<PayCommitmentModal bill={payingBill} onClose={()=>setPayingBill(null)} onSave={(amount,date)=>payRecurringBill(payingBill,amount,date)}/>}
+    {modal==='debt'&&<DebtModal cards={cards} onClose={()=>setModal('')} onSave={addDebt}/>}
     {modal==='card'&&<CardModal onClose={()=>setModal('')} onSave={addCard}/>}
     {modal==='payment'&&<PaymentModal cards={cards} transactions={tx} payments={data.payments} initialCard={selectedCard} initialInvoice={paymentInvoice} onClose={()=>setModal('')} onSave={payInvoice}/>}
     {modal==='export'&&<div className="overlay"><div className="modal"><div className="modal-head"><h2>Backup dos dados</h2><button className="icon-btn" onClick={()=>setModal('')}><X/></button></div><p className="muted">Exporte uma cópia JSON dos seus dados. Guarde o arquivo em local seguro.</p><button className="primary-btn full" onClick={()=>{const blob=new Blob([JSON.stringify(stripInternal(data),null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='monetts-backup.json';a.click();URL.revokeObjectURL(a.href);setModal('');notify('Backup exportado.');}}>Exportar backup</button><label className="field">Restaurar backup<input type="file" accept="application/json" onChange={async e=>{try{const parsed=JSON.parse(await e.target.files[0].text());if(!parsed||!Array.isArray(parsed.cards)||!Array.isArray(parsed.transactions)||!Array.isArray(parsed.payments))throw Error();if(confirm('Substituir os dados atuais pelo backup selecionado?')){setData({...seed,...stripInternal(parsed)});setModal('');notify('Backup restaurado.');}}catch{notify('Arquivo de backup inválido.');}}}/></label></div></div>}
     {toast&&<div className="toast"><Check size={16}/>{toast}</div>}
   </div>;
 }
-function pageTitle(p){return ({dashboard:'Visão geral',transactions:'Movimentações',calendar:'Calendário financeiro',cards:'Cartões de crédito',wealth:'Patrimônio',commitments:'Contas e compromissos',more:'Mais opções'})[p]||'Monetts';}
+function pageTitle(p){return ({dashboard:'Visão geral',transactions:'Movimentações',calendar:'Calendário financeiro',cards:'Cartões de crédito',wealth:'Patrimônio',commitments:'Contas e compromissos',debts:'Dívidas e empréstimos',more:'Mais opções'})[p]||'Monetts';}
 function CalendarPage({month,setMonth,selectedDate,setSelectedDate,transactions,payments,cards,onAdd}){
   const [year,monthNumber]=month.split('-').map(Number);
   const firstDay=new Date(year,monthNumber-1,1);
@@ -364,6 +407,87 @@ function CommitmentsPage({data,cards,days,setDays,filter,setFilter,onNew,onEdit,
       </div>)}</div>}
     </section>
   </>;
+}
+function DebtsPage({data,cards,onNew,onEdit,onPayBill,onPayInvoice,onViewCard,onAgenda}){
+  const debts=debtsOf(data);
+  const [simId,setSimId]=useState('');
+  const [extra,setExtra]=useState('');
+  const simulable=debts.items.filter(item=>item.remaining>0);
+  const sim=simulable.find(item=>item.id===simId)||simulable[0];
+  const extraValue=Math.max(0,Number(String(extra).replace(',','.'))||0);
+  const baseMonthly=sim?(sim.source==='loan'?sim.installmentAmount:0):0;
+  const monthly=baseMonthly+extraValue;
+  const simMonths=sim&&monthly>0?Math.ceil(sim.remaining/monthly):null;
+  const simEnd=sim&&simMonths?monthLabel(shiftMonthKey((sim.nextDueDate||today()).slice(0,7),simMonths-1)):null;
+  const progress=item=>{
+    if(item.source==='card') return Math.min(100,item.remaining/Math.max(item.limit,1)*100);
+    const total=(item.paidAmount||0)+(item.remaining||0);
+    return total>0?Math.min(100,(item.paidAmount||0)/total*100):0;
+  };
+  return <>
+    <div className="section-row"><div><h2>Suas dívidas</h2><p className="muted">Cartões e empréstimos juntos, sem recadastrar o que já está no Monetts.</p></div><button className="primary-btn" onClick={onNew}><Plus size={17}/> Nova dívida</button></div>
+    <section className="commitment-summary">
+      <div className="stat-card"><span>Dívida total conhecida</span><strong className="negative">{money(debts.totalKnown)}</strong><small>Cartões + empréstimos restantes</small></div>
+      <div className="stat-card"><span>Cartões em aberto</span><strong>{money(debts.cardsTotal)}</strong><small>Inclui parcelas futuras</small></div>
+      <div className="stat-card"><span>Empréstimos restantes</span><strong>{money(debts.loansTotalKnown)}</strong><small>{money(debts.monthlyLoans)} por mês em parcelas</small></div>
+      <div className="stat-card"><span>Próximo vencimento</span><strong>{debts.nextDue?money(debts.nextDue.nextAmount):'—'}</strong><small>{debts.nextDue?`${debts.nextDue.name} · ${fmtDate(debts.nextDue.nextDueDate)}`:'Nada vencendo'}</small></div>
+    </section>
+    <section className="panel">
+      <div className="panel-heading"><div><h3>Detalhe por dívida</h3><p>Ordenado pelo próximo vencimento.</p></div><button className="text-btn" onClick={onAgenda}>Ver agenda completa</button></div>
+      {debts.items.length===0?<div className="empty-state">Nenhuma dívida em aberto registrada. Cadastre um empréstimo ou financimento para acompanhar parcelas e restante aqui.</div>:<div className="debt-list">{debts.items.map(item=><div className="debt-row" key={item.id}>
+        <div className="tx-info">
+          <b>{item.name} <span className="commitment-tag">{item.source==='card'?'Cartão':'Empréstimo'}</span>{item.paused&&<span className="commitment-tag">Pausado</span>}</b>
+          <small>{item.source==='card'
+            ? `Limite ${money(item.limit)} · disponível ${money(item.available)}${item.nextDueDate?` · próxima fatura ${money(item.nextAmount)} vence ${fmtDate(item.nextDueDate)}`:''}`
+            : `${item.remainingInstallments!==null?`${item.remainingInstallments} parcela${item.remainingInstallments===1?'':'s'} de ${money(item.installmentAmount)}`:`Parcela de ${money(item.installmentAmount)} sem prazo definido`}${item.paidInstallments?` · ${item.paidInstallments} paga${item.paidInstallments===1?'':'s'} no app (${money(item.paidAmount)})`:''}${item.endMonth?` · termina em ${monthShort(item.endMonth)}`:''} · próxima ${fmtDate(item.nextDueDate)}${item.overdue?' (atrasada)':''}`}</small>
+          <div className="track debt-track"><i className={item.source==='card'?'income-bar':'card-bar'} style={{width:`${progress(item)}%`}}/></div>
+          <small>{item.source==='card'?`${Math.round(progress(item))}% do limite em uso`:`${Math.round(progress(item))}% quitado do que está registrado`}</small>
+        </div>
+        <div className="debt-amount"><small>Restante</small><strong className="negative">{item.remaining===null?'—':money(item.remaining)}</strong></div>
+        <div className="commitment-actions">
+          {item.source==='loan'&&<><button className="secondary-btn compact-btn" onClick={()=>onPayBill(item.occurrence)}>Pagar parcela</button><button className="icon-btn subtle" title="Editar" onClick={()=>onEdit(item.bill)}><Pencil size={16}/></button></>}
+          {item.source==='card'&&item.nextInvoice&&<><button className="secondary-btn compact-btn" onClick={()=>onPayInvoice(item.nextInvoice)}>Pagar fatura</button><button className="text-btn" onClick={()=>onViewCard(item.nextInvoice)}>Ver faturas</button></>}
+        </div>
+      </div>)}</div>}
+    </section>
+    {sim&&<section className="panel debt-simulator">
+      <div className="panel-heading"><div><h3>Simular pagamento extra</h3><p>Estimativa simples, sem juros, multas ou desconto de quitação antecipada.</p></div><Banknote size={19}/></div>
+      <div className="form-row">
+        <label className="field">Dívida<select value={sim.id} onChange={e=>setSimId(e.target.value)}>{simulable.map(item=><option key={item.id} value={item.id}>{item.name} — {money(item.remaining)}</option>)}</select></label>
+        <label className="field">Valor extra por mês (R$)<input type="number" min="0" step="0.01" value={extra} onChange={e=>setExtra(e.target.value)} placeholder="Ex.: 100"/></label>
+      </div>
+      {extraValue>0&&simMonths
+        ? <p className="hint">Pagando <b>{money(monthly)} por mês</b>{baseMonthly?` (${money(baseMonthly)} da parcela + ${money(extraValue)} extra)`:' no cartão'}, {sim.name} quita em cerca de <b>{simMonths} {simMonths===1?'mês':'meses'}</b>, por volta de <b>{simEnd}</b> — sem contar juros nem novas compras.</p>
+        : <p className="hint">Informe um valor extra para estimar em quantos meses a dívida quita{sim.source==='loan'?`, além da parcela atual de ${money(sim.installmentAmount)}`:''}.</p>}
+    </section>}
+  </>;
+}
+function DebtModal({cards,onClose,onSave}){
+  const [description,setDescription]=useState('');
+  const [amount,setAmount]=useState('');
+  const [installments,setInstallments]=useState('');
+  const [dueDay,setDueDay]=useState('');
+  const [startMonth,setStartMonth]=useState(today().slice(0,7));
+  const [paymentMethod,setPaymentMethod]=useState('account');
+  const [cardId,setCardId]=useState(cards.find(c=>c.type!=='benefit')?.id||'');
+  const total=(Number(String(amount).replace(',','.'))||0)*(Number(installments)||0);
+  return <ModalShell title="Nova dívida ou empréstimo" onClose={onClose}>
+    <form onSubmit={e=>{e.preventDefault();onSave({description,amount:Number(String(amount).replace(',','.')),installments,dueDay,startMonth,paymentMethod,cardId});}}>
+      <label className="field">Nome<input required value={description} onChange={e=>setDescription(e.target.value)} placeholder="Ex.: Empréstimo banco, Financiamento moto"/></label>
+      <div className="form-row">
+        <label className="field">Valor da parcela (R$)<input required type="number" min="0.01" step="0.01" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="0,00"/></label>
+        <label className="field">Parcelas que faltam<input required type="number" min="1" max="600" step="1" value={installments} onChange={e=>setInstallments(e.target.value)} placeholder="Ex.: 12"/></label>
+      </div>
+      <div className="form-row">
+        <label className="field">Dia de vencimento<input required type="number" min="1" max="31" step="1" value={dueDay} onChange={e=>setDueDay(e.target.value)} placeholder="Ex.: 15"/></label>
+        <label className="field">Primeira parcela em<input required type="month" value={startMonth} onChange={e=>setStartMonth(e.target.value)}/></label>
+      </div>
+      <label className="field">Forma de pagamento<select value={paymentMethod} onChange={e=>setPaymentMethod(e.target.value)}><option value="account">Conta (pix/débito/boleto)</option><option value="card">Cartão de crédito</option></select></label>
+      {paymentMethod==='card'&&<label className="field">Cartão<select value={cardId} onChange={e=>setCardId(e.target.value)}>{cards.filter(c=>c.type!=='benefit').map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>}
+      <p className="hint">{total>0?`Total restante estimado: ${money(total)}. `:''}A dívida entra na agenda de compromissos e cada parcela paga sai da lista sem duplicar. Cartões de crédito não precisam ser cadastrados aqui — eles já entram pelo saldo em aberto.</p>
+      <div className="modal-actions"><button type="button" className="secondary-btn" onClick={onClose}>Cancelar</button><button className="primary-btn">Salvar dívida</button></div>
+    </form>
+  </ModalShell>;
 }
 function CardInvoices({card,transactions,payments,cards}){
   const [tab,setTab]=useState('next');

@@ -17,6 +17,7 @@ import {
   applyCreateRecurringBill,
   applyPayRecurringBill,
   listCommitments,
+  listDebts,
   listUpcomingBills,
   applyDeleteTransaction,
   applyPatchTransaction,
@@ -332,4 +333,37 @@ test('compromissos anual, único e variável entram na agenda sem duplicar fatur
   doc = applyPayRecurringBill(doc, { id: 'fix', amount: 275, date: '2026-12-28' }, { today: '2026-12-28' }).doc;
   assert.equal(listCommitments(doc, '2026-12-28', 90).some((i) => i.id === 'fix'), false);
   assert.equal(doc.transactions.find((t) => t.recurringBillId === 'fix').amount, 275);
+});
+
+
+test('dívidas: cartões + empréstimos com parcelas restantes e pagamento', () => {
+  let doc = { ...emptyDoc(), balance: 5000 };
+  doc = applyCreateCard(doc, { name: 'Nubank', limit: 800, closingDay: 21, dueDay: 28 }, { idGen: () => 'nb3' }).doc;
+  doc = applyCreateTransaction(doc, {
+    description: 'Compra', amount: 300, type: 'expense', category: 'Compras',
+    date: '2026-12-23', paymentMethod: 'card', cardId: 'nb3',
+  }).doc;
+  doc = applyCreateRecurringBill(doc, {
+    description: 'Empréstimo Neiva', amount: 228, category: 'Empréstimos', dueDay: 30,
+    startMonth: '2026-12', endMonth: '2027-12', kind: 'debt', totalInstallments: 13,
+  }, { idGen: () => 'neiva' }).doc;
+  doc = applyCreateRecurringBill(doc, {
+    description: 'Internet', amount: 105, category: 'Moradia', dueDay: 30,
+  }, { idGen: () => 'net2' }).doc;
+
+  let debts = listDebts(doc, '2026-12-25');
+  assert.equal(debts.cardsTotal, 300);
+  assert.equal(debts.loansTotalKnown, 2964); // 13 x 228
+  assert.equal(debts.totalKnown, 3264);
+  assert.equal(debts.monthlyLoans, 228);
+  assert.equal(debts.items.find((i) => i.source === 'loan').remainingInstallments, 13);
+  assert.equal(debts.items.some((i) => i.name === 'Internet'), false);
+
+  doc = applyPayRecurringBill(doc, { id: 'neiva', month: '2026-12', date: '2026-12-30' }, { today: '2026-12-30' }).doc;
+  debts = listDebts(doc, '2026-12-30');
+  const loan = debts.items.find((i) => i.source === 'loan');
+  assert.equal(loan.remainingInstallments, 12);
+  assert.equal(loan.remaining, 2736);
+  assert.equal(loan.paidInstallments, 1);
+  assert.equal(loan.nextDueDate, '2027-01-30');
 });

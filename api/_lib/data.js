@@ -442,6 +442,7 @@ export function summarize(doc, month = todayStr().slice(0, 7), today = todayStr(
     cards: cardsSummary(doc),
     upcomingBills,
     commitments: listCommitments(doc, today, 90),
+    debts: listDebts(doc, today),
   };
 }
 
@@ -509,6 +510,18 @@ function validateRecurringInput(input, cards, partial = false) {
   }
   if (input?.variable !== undefined) value.variable = Boolean(input.variable);
   else if (!partial) value.variable = false;
+  if (input?.kind !== undefined) {
+    if (!['bill', 'debt'].includes(input.kind)) return { error: 'Tipo deve ser bill ou debt.' };
+    value.kind = input.kind;
+  }
+  if (input?.totalInstallments !== undefined) {
+    if (input.totalInstallments === null || input.totalInstallments === '') value.totalInstallments = null;
+    else {
+      const total = Number(input.totalInstallments);
+      if (!Number.isInteger(total) || total < 1 || total > 600) return { error: 'Quantidade de parcelas deve ser um inteiro entre 1 e 600.' };
+      value.totalInstallments = total;
+    }
+  }
   if (input?.category !== undefined) {
     value.category = typeof input.category === 'string' && input.category.trim() ? input.category.trim() : 'Outros';
   } else if (!partial) value.category = 'Outros';
@@ -550,6 +563,7 @@ export function applyCreateRecurringBill(doc, input, { idGen = () => crypto.rand
   const bill = { id: idGen(), active: true, ...value };
   if (!bill.endMonth) delete bill.endMonth;
   if (!bill.startMonth) delete bill.startMonth;
+  if (!bill.totalInstallments) delete bill.totalInstallments;
   return { doc: { ...current, recurringBills: [...current.recurringBills, bill] }, bill, duplicate: false };
 }
 
@@ -569,6 +583,7 @@ export function applyPatchRecurringBill(doc, id, patch) {
   if (updated.paymentMethod === 'account') delete updated.cardId;
   if (!updated.endMonth) delete updated.endMonth;
   if (!updated.startMonth) delete updated.startMonth;
+  if (!updated.totalInstallments) delete updated.totalInstallments;
   return {
     doc: { ...current, recurringBills: current.recurringBills.map((b) => (b.id === id ? updated : b)) },
     bill: updated,
@@ -714,6 +729,81 @@ export function listCommitments(doc, today = todayStr(), days = 90) {
     }));
 
   return items.sort((a, b) => a.dueDate.localeCompare(b.dueDate) || b.amount - a.amount);
+}
+
+function monthsInclusive(fromMonth, toMonth) {
+  const [fy, fm] = fromMonth.split('-').map(Number);
+  const [ty, tm] = toMonth.split('-').map(Number);
+  return Math.max(0, (ty - fy) * 12 + (tm - fm) + 1);
+}
+
+// Dívidas consolidadas: cartões (saldo em aberto + próxima fatura) e
+// empréstimos (compromissos kind:'debt' ou categoria Empréstimos, como Neiva
+// e habilitação já cadastrados). Restante do empréstimo = parcela x parcelas
+// que faltam até o endMonth (ou totalInstallments menos as pagas no app).
+export function listDebts(doc, today = todayStr()) {
+  const { cards, transactions, payments, recurringBills } = normalizeDoc(doc);
+  const agenda = listCommitments(doc, today, 370);
+  const items = [];
+
+  for (const card of cards.filter((c) => c.type !== 'benefit')) {
+    const gross = transactions.filter((t) => t.cardId === card.id && t.type === 'expense').reduce((sum, t) => sum + t.amount, 0);
+    const paid = payments.filter((pay) => pay.cardId === card.id).reduce((sum, pay) => sum + pay.amount, 0);
+    const open = Math.max(0, roundMoney(gross - paid));
+    if (open <= 0.005) continue;
+    const nextInvoice = agenda.find((i) => i.source === 'invoice' && i.cardId === card.id);
+    items.push({
+      id: `card:${card.id}`, source: 'card', name: card.name,
+      remaining: open, limit: roundMoney(card.limit),
+      available: roundMoney(Math.max(0, card.limit - Math.min(card.limit, open))),
+      nextDueDate: nextInvoice?.dueDate || null,
+      nextAmount: nextInvoice?.amount ?? null,
+      invoiceMonth: nextInvoice?.invoiceMonth || null,
+      overdue: Boolean(nextInvoice?.overdue),
+      monthlyAmount: nextInvoice?.amount ?? null,
+    });
+  }
+
+  const isLoan = (bill) => bill.kind === 'debt' || /empr[eé]stimo/i.test(bill.category || '');
+  for (const bill of recurringBills.filter(isLoan)) {
+    const paidTx = transactions.filter((t) => t.recurringBillId === bill.id);
+    const paidMonths = new Set(paidTx.map((t) => t.recurringMonth));
+    let nextMonth = bill.startMonth && bill.startMonth > today.slice(0, 7) ? bill.startMonth : today.slice(0, 7);
+    while (paidMonths.has(nextMonth)) nextMonth = shiftMonth(nextMonth, 1);
+    if (bill.endMonth && nextMonth > bill.endMonth) continue; // quitado
+    let remainingInstallments = null;
+    if (bill.endMonth) remainingInstallments = monthsInclusive(nextMonth, bill.endMonth);
+    else if (bill.totalInstallments) remainingInstallments = Math.max(0, bill.totalInstallments - paidTx.length);
+    if (remainingInstallments === 0) continue;
+    const nextDueDate = dueDateForMonth(nextMonth, bill.dueDay);
+    items.push({
+      id: `loan:${bill.id}`, source: 'loan', billId: bill.id, name: bill.description,
+      remaining: remainingInstallments === null ? null : roundMoney(bill.amount * remainingInstallments),
+      installmentAmount: roundMoney(bill.amount),
+      remainingInstallments,
+      paidInstallments: paidTx.length,
+      paidAmount: roundMoney(paidTx.reduce((sum, t) => sum + t.amount, 0)),
+      nextDueDate, nextAmount: roundMoney(bill.amount), nextMonth,
+      endMonth: bill.endMonth || null,
+      overdue: nextDueDate < today,
+      paused: bill.active === false,
+      monthlyAmount: roundMoney(bill.amount),
+      paymentMethod: bill.paymentMethod === 'card' ? 'card' : 'account',
+      ...(bill.cardId ? { cardId: bill.cardId } : {}),
+    });
+  }
+
+  items.sort((a, b) => String(a.nextDueDate || '9999').localeCompare(String(b.nextDueDate || '9999')) || (b.remaining || 0) - (a.remaining || 0));
+  const cardsTotal = roundMoney(items.filter((i) => i.source === 'card').reduce((sum, i) => sum + i.remaining, 0));
+  const loansTotalKnown = roundMoney(items.filter((i) => i.source === 'loan' && i.remaining !== null).reduce((sum, i) => sum + i.remaining, 0));
+  return {
+    items,
+    cardsTotal,
+    loansTotalKnown,
+    totalKnown: roundMoney(cardsTotal + loansTotalKnown),
+    monthlyLoans: roundMoney(items.filter((i) => i.source === 'loan' && !i.paused).reduce((sum, i) => sum + i.installmentAmount, 0)),
+    nextDue: items.find((i) => i.nextDueDate) || null,
+  };
 }
 
 // Marca a conta fixa como paga num mês: cria a despesa correspondente (sem duplicar).

@@ -93,3 +93,19 @@
   .commitment-row.registered .tx-info{flex:1 1 calc(100% - 90px)}
   .commitment-row.registered .commitment-actions{margin-left:auto}
 }
+
+
+/* Dívidas e empréstimos */
+.debt-list{display:grid}
+.debt-row{display:flex;align-items:center;gap:16px;padding:16px 0;border-top:1px solid var(--line)}
+.debt-row .tx-info b{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px}
+.debt-track{margin:10px 0 6px;max-width:520px}
+.debt-amount{text-align:right;flex:0 0 auto}
+.debt-amount small{display:block;color:var(--muted);font-size:10px;margin-bottom:4px}
+.debt-amount strong{font:800 18px Manrope}
+.debt-simulator{margin-top:15px}
+@media(max-width:720px){
+  .debt-row{flex-wrap:wrap}
+  .debt-row .tx-info{flex:1 1 calc(100% - 130px)}
+  .debt-row .commitment-actions{margin-left:0}
+}
