@@ -1,7 +1,7 @@
 // Lógica pura do documento do Monetts (sem rede), espelhando as regras do src/App.jsx.
 // Documento: { balance, theme, cards[], transactions[], payments[], _agentKeys? }
 
-export const emptyDoc = () => ({ balance: 0, cards: [], transactions: [], payments: [], recurringBills: [], theme: 'dark' });
+export const emptyDoc = () => ({ balance: 0, cards: [], transactions: [], payments: [], recurringBills: [], goals: [], goalMovements: [], investments: [], investmentMovements: [], theme: 'dark' });
 
 export const roundMoney = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -29,6 +29,10 @@ export function normalizeDoc(doc) {
     transactions: Array.isArray(base.transactions) ? base.transactions : [],
     payments: Array.isArray(base.payments) ? base.payments : [],
     recurringBills: Array.isArray(base.recurringBills) ? base.recurringBills : [],
+    goals: Array.isArray(base.goals) ? base.goals : [],
+    goalMovements: Array.isArray(base.goalMovements) ? base.goalMovements : [],
+    investments: Array.isArray(base.investments) ? base.investments : [],
+    investmentMovements: Array.isArray(base.investmentMovements) ? base.investmentMovements : [],
     ...(Array.isArray(base._agentKeys) ? { _agentKeys: base._agentKeys } : {}),
   };
 }
@@ -41,7 +45,7 @@ export function publicDoc(doc) {
 
 export function docIsEmpty(doc) {
   const d = normalizeDoc(doc);
-  return d.cards.length === 0 && d.transactions.length === 0 && d.payments.length === 0 && d.recurringBills.length === 0;
+  return d.cards.length === 0 && d.transactions.length === 0 && d.payments.length === 0 && d.recurringBills.length === 0 && d.goals.length === 0 && d.investments.length === 0;
 }
 
 // Mesmo cálculo de addMonths do App.jsx.
@@ -404,7 +408,7 @@ export function cardsSummary(doc) {
 
 // Resumo espelhando as fórmulas do dashboard do App.jsx.
 export function summarize(doc, month = todayStr().slice(0, 7), today = todayStr()) {
-  const { balance, cards, transactions: tx, payments } = normalizeDoc(doc);
+  const { balance, cards, transactions: tx, payments, goalMovements, investmentMovements } = normalizeDoc(doc);
   const upcomingBills = listUpcomingBills(doc, today);
   const monthTx = tx.filter((t) => t.date?.slice(0, 7) === month);
   const income = monthTx.filter((t) => t.type === 'income' && t.paymentMethod !== 'card').reduce((s, t) => s + t.amount, 0);
@@ -414,14 +418,18 @@ export function summarize(doc, month = todayStr().slice(0, 7), today = todayStr(
     tx
       .filter((t) => t.date <= today)
       .reduce((s, t) => s + (t.type === 'income' && t.paymentMethod !== 'card' ? t.amount : t.type === 'expense' && t.paymentMethod === 'account' ? -t.amount : 0), 0) -
-    payments.filter((p) => p.date <= today).reduce((s, p) => s + p.amount, 0);
+    payments.filter((p) => p.date <= today).reduce((s, p) => s + p.amount, 0) -
+    goalMovements.filter((m) => m.date <= today).reduce((s, m) => s + m.amount, 0) -
+    investmentMovements.filter((m) => m.date <= today).reduce((s, m) => s + (m.type === 'buy' ? m.quantity * m.price : -m.quantity * m.price), 0);
   const horizon = addDays(today, 31);
   const projectedBalance =
     accountBalance -
     tx.filter((t) => t.type === 'expense' && t.paymentMethod === 'account' && t.date > today).reduce((s, t) => s + t.amount, 0) -
     upcomingBills
       .filter((b) => b.paymentMethod === 'account' && b.dueDate <= horizon)
-      .reduce((s, b) => s + b.amount, 0);
+      .reduce((s, b) => s + b.amount, 0) -
+    goalMovements.filter((m) => m.date > today).reduce((s, m) => s + m.amount, 0) -
+    investmentMovements.filter((m) => m.date > today).reduce((s, m) => s + (m.type === 'buy' ? m.quantity * m.price : -m.quantity * m.price), 0);
   const totalDebt = cards
     .filter((c) => c.type !== 'benefit')
     .reduce(
@@ -444,6 +452,9 @@ export function summarize(doc, month = todayStr().slice(0, 7), today = todayStr(
     commitments: listCommitments(doc, today, 90),
     debts: listDebts(doc, today),
     report: buildReport(doc, month, today),
+    goals: listGoals(doc, today),
+    investments: listInvestments(doc),
+    wealth: buildWealth(doc, today, accountBalance),
   };
 }
 
@@ -886,6 +897,293 @@ export function buildReport(doc, month = todayStr().slice(0, 7), today = todaySt
     daily,
     committedNextMonths: [...committedByMonth.entries()].sort().map(([key, amount]) => ({ month: key, amount })),
   };
+}
+
+// ---------- Metas financeiras ----------
+// Meta: { id, name, targetAmount, deadline? (YYYY-MM-DD), color?, createdAt }
+// Movimento: { id, goalId, amount (+ guardar / - resgatar), date, note? }
+// Guardar sai do saldo livre da conta, mas NÃO é despesa de consumo: fica fora
+// de receitas/despesas/relatório e aparece como reserva da meta.
+
+function validateGoalInput(input, partial = false) {
+  const value = {};
+  if (!partial || input?.name !== undefined) {
+    const name = typeof input?.name === 'string' ? input.name.trim() : '';
+    if (!name) return { error: 'Informe o nome da meta.' };
+    value.name = name.slice(0, 120);
+  }
+  if (!partial || input?.targetAmount !== undefined) {
+    const target = Number(input?.targetAmount);
+    if (!Number.isFinite(target) || target <= 0) return { error: 'Informe um valor alvo válido maior que zero.' };
+    value.targetAmount = roundMoney(target);
+  }
+  if (input?.deadline !== undefined) {
+    if (input.deadline === null || input.deadline === '') value.deadline = null;
+    else if (isValidDateString(input.deadline)) value.deadline = input.deadline;
+    else return { error: 'Prazo deve estar no formato YYYY-MM-DD.' };
+  }
+  if (input?.color !== undefined) {
+    value.color = typeof input.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(input.color) ? input.color : null;
+  }
+  return { value };
+}
+
+export function applyCreateGoal(doc, input, { idGen = () => crypto.randomUUID(), today = todayStr() } = {}) {
+  const current = normalizeDoc(doc);
+  const { value, error } = validateGoalInput(input || {});
+  if (error) return { error };
+  const goal = { id: idGen(), createdAt: today, ...value };
+  if (!goal.deadline) delete goal.deadline;
+  if (!goal.color) delete goal.color;
+  return { doc: { ...current, goals: [...current.goals, goal] }, goal };
+}
+
+export function applyPatchGoal(doc, id, patch) {
+  const current = normalizeDoc(doc);
+  const goal = current.goals.find((g) => g.id === id);
+  if (!goal) return { error: 'Meta não encontrada.', status: 404 };
+  const { value, error } = validateGoalInput(patch || {}, true);
+  if (error) return { error };
+  const updated = { ...goal, ...value };
+  if (!updated.deadline) delete updated.deadline;
+  if (!updated.color) delete updated.color;
+  return { doc: { ...current, goals: current.goals.map((g) => (g.id === id ? updated : g)) }, goal: updated };
+}
+
+export function applyDeleteGoal(doc, id) {
+  const current = normalizeDoc(doc);
+  const goal = current.goals.find((g) => g.id === id);
+  if (!goal) return { error: 'Meta não encontrada.', status: 404 };
+  // Excluir a meta apaga os movimentos dela: o valor guardado volta ao saldo livre.
+  return {
+    doc: {
+      ...current,
+      goals: current.goals.filter((g) => g.id !== id),
+      goalMovements: current.goalMovements.filter((m) => m.goalId !== id),
+    },
+    removed: goal,
+  };
+}
+
+export function goalSaved(doc, goalId) {
+  return roundMoney(normalizeDoc(doc).goalMovements.filter((m) => m.goalId === goalId).reduce((s, m) => s + m.amount, 0));
+}
+
+export function applyGoalMovement(doc, input, { idGen = () => crypto.randomUUID(), today = todayStr() } = {}) {
+  const current = normalizeDoc(doc);
+  const goal = current.goals.find((g) => g.id === input?.goalId);
+  if (!goal) return { error: 'Meta não encontrada.', status: 404 };
+  const amount = roundMoney(input?.amount);
+  if (!amount) return { error: 'Informe um valor diferente de zero (positivo guarda, negativo resgata).' };
+  const date = input?.date || today;
+  if (!isValidDateString(date)) return { error: 'Data inválida (use YYYY-MM-DD).' };
+  if (amount < 0 && Math.abs(amount) > goalSaved(current, goal.id) + 0.005) {
+    return { error: 'Resgate maior que o valor guardado nesta meta.' };
+  }
+  const movement = {
+    id: idGen(), goalId: goal.id, amount, date,
+    ...(typeof input?.note === 'string' && input.note.trim() ? { note: input.note.trim().slice(0, 200) } : {}),
+  };
+  return { doc: { ...current, goalMovements: [...current.goalMovements, movement] }, movement };
+}
+
+export function listGoals(doc, today = todayStr()) {
+  const { goals, goalMovements } = normalizeDoc(doc);
+  const items = goals.map((goal) => {
+    const movements = goalMovements.filter((m) => m.goalId === goal.id).sort((a, b) => b.date.localeCompare(a.date));
+    const saved = roundMoney(movements.reduce((s, m) => s + m.amount, 0));
+    const remaining = Math.max(0, roundMoney(goal.targetAmount - saved));
+    let monthsLeft = null;
+    let monthlyNeeded = null;
+    if (goal.deadline && remaining > 0) {
+      const [ty, tm] = today.slice(0, 7).split('-').map(Number);
+      const [dy, dm] = goal.deadline.slice(0, 7).split('-').map(Number);
+      monthsLeft = Math.max(1, (dy - ty) * 12 + (dm - tm) + (goal.deadline >= today ? 1 : 0));
+      monthlyNeeded = roundMoney(remaining / monthsLeft);
+    }
+    return {
+      ...goal,
+      saved,
+      remaining,
+      percent: goal.targetAmount > 0 ? Math.min(100, Math.round((saved / goal.targetAmount) * 1000) / 10) : 0,
+      completed: remaining <= 0.005,
+      overdue: Boolean(goal.deadline && goal.deadline < today && remaining > 0.005),
+      monthsLeft,
+      monthlyNeeded,
+      movements,
+    };
+  }).sort((a, b) => a.completed - b.completed || String(a.deadline || '9999').localeCompare(String(b.deadline || '9999')));
+  return {
+    items,
+    totalSaved: roundMoney(items.reduce((s, g) => s + g.saved, 0)),
+    totalTarget: roundMoney(items.reduce((s, g) => s + g.targetAmount, 0)),
+    totalRemaining: roundMoney(items.reduce((s, g) => s + g.remaining, 0)),
+  };
+}
+
+// ---------- Investimentos e patrimônio ----------
+// Investimento: { id, symbol, name, type, quantity, totalCost, currentPrice, createdAt }
+// Operação: { id, investmentId, type: 'buy'|'sell', quantity, price, date }
+// Comprar sai do saldo livre e vira ativo; vender volta pra conta. Não é
+// despesa/receita de consumo. O preço atual é manual (atualizado pelo usuário).
+
+const investmentTypes = ['Ação', 'FII', 'ETF', 'Cripto', 'Renda fixa', 'Outro'];
+
+function validateInvestmentInput(input, partial = false) {
+  const value = {};
+  if (!partial || input?.symbol !== undefined) {
+    const symbol = typeof input?.symbol === 'string' ? input.symbol.trim().toUpperCase() : '';
+    if (!symbol) return { error: 'Informe o código do ativo (ex.: PETR4).' };
+    value.symbol = symbol.slice(0, 20);
+  }
+  if (input?.name !== undefined) value.name = typeof input.name === 'string' ? input.name.trim().slice(0, 120) : '';
+  if (input?.type !== undefined) value.type = investmentTypes.includes(input.type) ? input.type : 'Outro';
+  if (input?.currentPrice !== undefined) {
+    const price = Number(input.currentPrice);
+    if (!Number.isFinite(price) || price < 0) return { error: 'Preço atual inválido.' };
+    value.currentPrice = roundMoney(price);
+  }
+  return { value };
+}
+
+export function applyCreateInvestment(doc, input, { idGen = () => crypto.randomUUID(), today = todayStr() } = {}) {
+  const current = normalizeDoc(doc);
+  const { value, error } = validateInvestmentInput(input || {});
+  if (error) return { error };
+  if (current.investments.some((i) => i.symbol === value.symbol && i.quantity > 0)) {
+    return { error: `Você já tem ${value.symbol} na carteira. Use comprar mais nele.` };
+  }
+  const quantity = Number(input?.quantity || 0);
+  const price = Number(input?.price || 0);
+  if ((quantity > 0) !== (price > 0)) return { error: 'Para registrar a compra inicial, informe quantidade e preço.' };
+  const date = input?.date || today;
+  if (!isValidDateString(date)) return { error: 'Data inválida (use YYYY-MM-DD).' };
+  const investment = {
+    id: idGen(), type: 'Ação', name: '', createdAt: today,
+    quantity, totalCost: roundMoney(quantity * price),
+    currentPrice: value.currentPrice ?? roundMoney(price),
+    ...value,
+  };
+  const movements = quantity > 0
+    ? [...current.investmentMovements, { id: idGen(), investmentId: investment.id, type: 'buy', quantity, price: roundMoney(price), date }]
+    : current.investmentMovements;
+  return { doc: { ...current, investments: [...current.investments, investment], investmentMovements: movements }, investment };
+}
+
+export function applyPatchInvestment(doc, id, patch) {
+  const current = normalizeDoc(doc);
+  const investment = current.investments.find((i) => i.id === id);
+  if (!investment) return { error: 'Investimento não encontrado.', status: 404 };
+  const { value, error } = validateInvestmentInput(patch || {}, true);
+  if (error) return { error };
+  const updated = { ...investment, ...value };
+  return { doc: { ...current, investments: current.investments.map((i) => (i.id === id ? updated : i)) }, investment: updated };
+}
+
+export function applyDeleteInvestment(doc, id) {
+  const current = normalizeDoc(doc);
+  const investment = current.investments.find((i) => i.id === id);
+  if (!investment) return { error: 'Investimento não encontrado.', status: 404 };
+  // Excluir apaga as operações: o dinheiro aplicado volta ao saldo livre.
+  return {
+    doc: {
+      ...current,
+      investments: current.investments.filter((i) => i.id !== id),
+      investmentMovements: current.investmentMovements.filter((m) => m.investmentId !== id),
+    },
+    removed: investment,
+  };
+}
+
+export function applyInvestmentOperation(doc, input, { idGen = () => crypto.randomUUID(), today = todayStr() } = {}) {
+  const current = normalizeDoc(doc);
+  const investment = current.investments.find((i) => i.id === input?.investmentId);
+  if (!investment) return { error: 'Investimento não encontrado.', status: 404 };
+  const type = input?.type;
+  if (type !== 'buy' && type !== 'sell') return { error: 'Operação deve ser buy (comprar) ou sell (vender).' };
+  const quantity = Number(input?.quantity);
+  const price = Number(input?.price);
+  if (!Number.isFinite(quantity) || quantity <= 0) return { error: 'Informe uma quantidade válida.' };
+  if (!Number.isFinite(price) || price <= 0) return { error: 'Informe um preço válido.' };
+  const date = input?.date || today;
+  if (!isValidDateString(date)) return { error: 'Data inválida (use YYYY-MM-DD).' };
+  if (type === 'sell' && quantity > investment.quantity + 1e-9) {
+    return { error: `Você tem ${investment.quantity} de ${investment.symbol}; não dá pra vender ${quantity}.` };
+  }
+  const averageCost = investment.quantity > 0 ? investment.totalCost / investment.quantity : 0;
+  const updated = type === 'buy'
+    ? { ...investment, quantity: investment.quantity + quantity, totalCost: roundMoney(investment.totalCost + quantity * price), currentPrice: roundMoney(price) }
+    : {
+        ...investment,
+        quantity: Math.max(0, investment.quantity - quantity),
+        totalCost: Math.max(0, roundMoney(investment.totalCost - averageCost * quantity)),
+        currentPrice: roundMoney(price),
+      };
+  const movement = { id: idGen(), investmentId: investment.id, type, quantity, price: roundMoney(price), date };
+  return {
+    doc: {
+      ...current,
+      investments: current.investments.map((i) => (i.id === investment.id ? updated : i)),
+      investmentMovements: [...current.investmentMovements, movement],
+    },
+    movement,
+    investment: updated,
+  };
+}
+
+export function listInvestments(doc) {
+  const { investments, investmentMovements } = normalizeDoc(doc);
+  const items = investments.map((investment) => {
+    const currentValue = roundMoney(investment.quantity * investment.currentPrice);
+    const profit = roundMoney(currentValue - investment.totalCost);
+    return {
+      ...investment,
+      averagePrice: investment.quantity > 0 ? roundMoney(investment.totalCost / investment.quantity) : 0,
+      currentValue,
+      profit,
+      profitPercent: investment.totalCost > 0 ? Math.round((profit / investment.totalCost) * 1000) / 10 : 0,
+      movements: investmentMovements.filter((m) => m.investmentId === investment.id).sort((a, b) => b.date.localeCompare(a.date)),
+    };
+  }).sort((a, b) => b.currentValue - a.currentValue);
+  const totalCost = roundMoney(items.reduce((s, i) => s + i.totalCost, 0));
+  const totalValue = roundMoney(items.reduce((s, i) => s + i.currentValue, 0));
+  return {
+    items,
+    totalCost,
+    totalValue,
+    totalProfit: roundMoney(totalValue - totalCost),
+    totalProfitPercent: totalCost > 0 ? Math.round(((totalValue - totalCost) / totalCost) * 1000) / 10 : 0,
+  };
+}
+
+// Patrimônio líquido: o que tem (conta livre + vale + metas + investimentos)
+// menos o que deve (cartões + empréstimos restantes).
+export function buildWealth(doc, today = todayStr(), accountBalance = null) {
+  const summary = accountBalance === null ? summarize(doc, today.slice(0, 7), today) : null;
+  const account = roundMoney(accountBalance ?? summary.accountBalance);
+  const benefit = summary ? summary.benefitBalance : benefitBalanceOf(doc);
+  const goals = listGoals(doc, today);
+  const investments = listInvestments(doc);
+  const debts = listDebts(doc, today);
+  const assets = {
+    account,
+    benefit: roundMoney(benefit),
+    goals: goals.totalSaved,
+    investments: investments.totalValue,
+  };
+  const liabilities = { cards: debts.cardsTotal, loans: debts.loansTotalKnown };
+  const totalAssets = roundMoney(assets.account + assets.benefit + assets.goals + assets.investments);
+  const totalLiabilities = roundMoney(liabilities.cards + liabilities.loans);
+  return { assets, liabilities, totalAssets, totalLiabilities, netWorth: roundMoney(totalAssets - totalLiabilities) };
+}
+
+function benefitBalanceOf(doc) {
+  const { cards, transactions } = normalizeDoc(doc);
+  return cards.filter((c) => c.type === 'benefit').reduce((sum, card) => {
+    const recharges = transactions.filter((t) => t.type === 'income' && t.cardId === card.id).reduce((s, t) => s + t.amount, 0);
+    const expenses = transactions.filter((t) => t.type === 'expense' && t.cardId === card.id).reduce((s, t) => s + t.amount, 0);
+    return sum + (Number(card.balance) || 0) + recharges - expenses;
+  }, 0);
 }
 
 // Marca a conta fixa como paga num mês: cria a despesa correspondente (sem duplicar).

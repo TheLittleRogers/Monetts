@@ -173,3 +173,33 @@
 
 .pie-chart,.pie-segment{outline:none;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
 .pie-chart:focus,.pie-segment:focus{outline:none}
+
+
+/* Metas financeiras */
+.goals-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px}
+.goal-head{display:flex;gap:15px;align-items:center}
+.goal-head .tx-info b{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:15px}
+.goal-ring{width:72px;height:72px;flex:0 0 auto;border-radius:50%;display:grid;place-items:center}
+.goal-ring span{width:56px;height:56px;border-radius:50%;background:var(--surface);display:grid;place-items:center;font:800 15px Manrope}
+.goal-actions{display:flex;align-items:center;gap:8px;margin-top:14px;flex-wrap:wrap}
+.goal-actions-spacer{flex:1}
+.goal-history{margin-left:0}
+.goal-color-row{display:flex;gap:9px}
+.goal-color{width:32px;height:32px;border-radius:50%;border:2px solid transparent;cursor:pointer}
+.goal-color.selected{border-color:var(--text);transform:scale(1.12)}
+@media(max-width:900px){.goals-grid{grid-template-columns:1fr}}
+
+
+/* Patrimônio e investimentos */
+.wealth-hero{margin-bottom:15px}
+.wealth-hero-actions{display:flex;gap:9px;flex-wrap:wrap}
+.investment-badge{width:56px;height:56px;flex:0 0 auto;border-radius:16px;display:grid;place-items:center;background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;font:800 13px Manrope;letter-spacing:.4px}
+.investment-value{text-align:right;margin-left:auto}
+.investment-value strong{display:block;font:800 17px Manrope}
+.investment-value small{font-size:11px}
+
+
+/* Navegação completa na barra lateral (sem aba Mais) */
+.sidebar nav{overflow-y:auto;min-height:0;padding-right:2px}
+.mobile-drawer nav{overflow-y:auto;min-height:0}
+.sidebar .brand{padding-bottom:22px}

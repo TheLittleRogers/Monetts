@@ -5,7 +5,7 @@ const money = n => new Intl.NumberFormat('pt-BR', { style: 'currency', currency:
 const monthKey = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;
 const monthLabel = key => { const [y,m]=key.split('-').map(Number); return new Date(y,m-1,1).toLocaleDateString('pt-BR',{month:'long',year:'numeric'}); };
 const today = () => { const d=new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
-const seed = { balance: 0, cards: [], transactions: [], payments: [], recurringBills: [], theme: 'dark' };
+const seed = { balance: 0, cards: [], transactions: [], payments: [], recurringBills: [], goals: [], goalMovements: [], investments: [], investmentMovements: [], theme: 'dark' };
 
 const dueDateForMonth = (month,dueDay) => { const [y,m]=month.split('-').map(Number); const last=new Date(y,m,0).getDate(); return `${month}-${String(Math.min(dueDay,last)).padStart(2,'0')}`; };
 const shiftMonthKey = (month,n) => { const [y,m]=month.split('-').map(Number); const d=new Date(y,m-1+n,1); return monthKey(d); };
@@ -114,8 +114,36 @@ const reportOf = (data,month) => {
     topExpenses:[...expenseTx].sort((a,b)=>b.amount-a.amount).slice(0,5).map(t=>({...t,payment:paymentName(t)})),
     daily,committedNextMonths:[...committed.entries()].sort().map(([key,amount])=>({month:key,amount}))};
 };
+const goalSavedOf = (data,goalId) => (data.goalMovements||[]).filter(m=>m.goalId===goalId).reduce((s,m)=>s+m.amount,0);
+const goalsOf = data => {
+  const items=(data.goals||[]).map(goal=>{
+    const movements=(data.goalMovements||[]).filter(m=>m.goalId===goal.id).sort((a,b)=>b.date.localeCompare(a.date));
+    const saved=movements.reduce((s,m)=>s+m.amount,0);
+    const remaining=Math.max(0,goal.targetAmount-saved);
+    let monthsLeft=null,monthlyNeeded=null;
+    if(goal.deadline&&remaining>0){
+      const [ty,tm]=today().slice(0,7).split('-').map(Number);
+      const [dy,dm]=goal.deadline.slice(0,7).split('-').map(Number);
+      monthsLeft=Math.max(1,(dy-ty)*12+(dm-tm)+(goal.deadline>=today()?1:0));
+      monthlyNeeded=remaining/monthsLeft;
+    }
+    return {...goal,movements,saved,remaining,percent:goal.targetAmount>0?Math.min(100,saved/goal.targetAmount*100):0,completed:remaining<=0.005,overdue:Boolean(goal.deadline&&goal.deadline<today()&&remaining>0.005),monthsLeft,monthlyNeeded};
+  }).sort((a,b)=>a.completed-b.completed||String(a.deadline||'9999').localeCompare(String(b.deadline||'9999')));
+  return {items,totalSaved:items.reduce((s,g)=>s+g.saved,0),totalTarget:items.reduce((s,g)=>s+g.targetAmount,0),totalRemaining:items.reduce((s,g)=>s+g.remaining,0)};
+};
+const investmentsOf = data => {
+  const items=(data.investments||[]).map(inv=>{
+    const currentValue=inv.quantity*inv.currentPrice;
+    const profit=currentValue-inv.totalCost;
+    return {...inv,averagePrice:inv.quantity>0?inv.totalCost/inv.quantity:0,currentValue,profit,profitPercent:inv.totalCost>0?profit/inv.totalCost*100:0,
+      movements:(data.investmentMovements||[]).filter(m=>m.investmentId===inv.id).sort((a,b)=>b.date.localeCompare(a.date))};
+  }).sort((a,b)=>b.currentValue-a.currentValue);
+  const totalCost=items.reduce((s,i)=>s+i.totalCost,0);
+  const totalValue=items.reduce((s,i)=>s+i.currentValue,0);
+  return {items,totalCost,totalValue,totalProfit:totalValue-totalCost,totalProfitPercent:totalCost>0?(totalValue-totalCost)/totalCost*100:0};
+};
 function loadData(){ try { return { ...seed, ...JSON.parse(localStorage.getItem('monetts-v1') || '{}') }; } catch { return seed; } }
-const hasItems = d => (d.cards?.length || 0) + (d.transactions?.length || 0) + (d.payments?.length || 0) > 0;
+const hasItems = d => (d.cards?.length || 0) + (d.transactions?.length || 0) + (d.payments?.length || 0) + (d.goals?.length || 0) + (d.investments?.length || 0) > 0;
 const stripInternal = d => { const { _agentKeys, ...rest } = d || {}; return rest; };
 
 export default function App(){
@@ -137,6 +165,10 @@ export default function App(){
   const [paymentInvoice,setPaymentInvoice] = useState('');
   const [commitmentDays,setCommitmentDays] = useState(90);
   const [commitmentFilter,setCommitmentFilter] = useState('all');
+  const [editingGoal,setEditingGoal] = useState(null);
+  const [movingGoal,setMovingGoal] = useState(null);
+  const [editingInvestment,setEditingInvestment] = useState(null);
+  const [operatingInvestment,setOperatingInvestment] = useState(null);
   const [month,setMonth] = useState(monthKey(new Date()));
   const [selectedDate,setSelectedDate] = useState(today());
   const [toast,setToast] = useState('');
@@ -231,10 +263,11 @@ export default function App(){
   const monthTx = tx.filter(t=>t.date?.slice(0,7)===month);
   const income = monthTx.filter(t=>t.type==='income'&&t.paymentMethod!=='card').reduce((s,t)=>s+t.amount,0);
   const expenses = monthTx.filter(t=>t.type==='expense').reduce((s,t)=>s+t.amount,0);
-  const accountBalance = (Number(data.balance)||0) + tx.filter(t=>t.date<=today()).reduce((s,t)=>s+(t.type==='income'&&t.paymentMethod!=='card'?t.amount:t.type==='expense'&&t.paymentMethod==='account'?-t.amount:0),0) - data.payments.filter(p=>p.date<=today()).reduce((s,p)=>s+p.amount,0);
+  const accountBalance = (Number(data.balance)||0) + tx.filter(t=>t.date<=today()).reduce((s,t)=>s+(t.type==='income'&&t.paymentMethod!=='card'?t.amount:t.type==='expense'&&t.paymentMethod==='account'?-t.amount:0),0) - data.payments.filter(p=>p.date<=today()).reduce((s,p)=>s+p.amount,0) - (data.goalMovements||[]).filter(m=>m.date<=today()).reduce((s,m)=>s+m.amount,0) - (data.investmentMovements||[]).filter(m=>m.date<=today()).reduce((s,m)=>s+(m.type==='buy'?m.quantity*m.price:-m.quantity*m.price),0);
   const totalDebt = cards.filter(c=>c.type!=='benefit').reduce((s,c)=>s+tx.filter(t=>t.cardId===c.id&&t.type==='expense').reduce((a,t)=>a+t.amount,0)-data.payments.filter(p=>p.cardId===c.id).reduce((a,p)=>a+p.amount,0),0);
   const upcomingBills = upcomingBillsOf(data.recurringBills,tx);
-  const projected = accountBalance - tx.filter(t=>t.type==='expense'&&t.paymentMethod==='account'&&t.date>today()).reduce((s,t)=>s+t.amount,0) - upcomingBills.filter(b=>b.paymentMethod!=='card'&&b.dueDate<=new Date(Date.now()+31*864e5).toISOString().slice(0,10)).reduce((s,b)=>s+Number(b.amount||0),0);
+  const benefitBalance = cards.filter(c=>c.type==='benefit').reduce((sum,card)=>sum+(Number(card.balance)||0)+tx.filter(t=>t.cardId===card.id&&t.type==='income').reduce((s,t)=>s+t.amount,0)-tx.filter(t=>t.cardId===card.id&&t.type==='expense').reduce((s,t)=>s+t.amount,0),0);
+  const projected = accountBalance - tx.filter(t=>t.type==='expense'&&t.paymentMethod==='account'&&t.date>today()).reduce((s,t)=>s+t.amount,0) - upcomingBills.filter(b=>b.paymentMethod!=='card'&&b.dueDate<=addDaysISO(today(),31)).reduce((s,b)=>s+Number(b.amount||0),0) - (data.goalMovements||[]).filter(m=>m.date>today()).reduce((s,m)=>s+m.amount,0) - (data.investmentMovements||[]).filter(m=>m.date>today()).reduce((s,m)=>s+(m.type==='buy'?m.quantity*m.price:-m.quantity*m.price),0);
   const filterCard = cards.find(c=>c.id===cardTxFilter);
   const baseTx = filterCard ? tx.filter(t=>t.cardId===filterCard.id) : tx;
   const currentTx = sortTxDesc(baseTx.filter(t=>t.date<=today()));
@@ -289,6 +322,60 @@ export default function App(){
     setModal('');
     notify('Dívida cadastrada. Ela também entra na agenda de compromissos.');
   };
+  const saveGoal = form => {
+    if(!form.name.trim()||!(Number(form.targetAmount)>0)){notify('Preencha nome e valor alvo válido.');return;}
+    const goal={id:editingGoal?.id||crypto.randomUUID(),name:form.name.trim(),targetAmount:Number(form.targetAmount),...(form.deadline?{deadline:form.deadline}:{}),...(form.color?{color:form.color}:{}),createdAt:editingGoal?.createdAt||today()};
+    update({goals:editingGoal?(data.goals||[]).map(g=>g.id===goal.id?goal:g):[...(data.goals||[]),goal]});
+    setModal(''); setEditingGoal(null);
+    notify(editingGoal?'Meta atualizada.':'Meta criada. Agora é guardar um pouco por vez.');
+  };
+  const moveGoal = (goal,type,amount,date,note) => {
+    const value=type==='withdraw'?-Math.abs(Number(amount)):Math.abs(Number(amount));
+    if(!value){notify('Informe um valor válido.');return;}
+    if(value<0&&Math.abs(value)>goalSavedOf(data,goal.id)+0.005){notify('Resgate maior que o valor guardado nesta meta.');return;}
+    update({goalMovements:[...(data.goalMovements||[]),{id:crypto.randomUUID(),goalId:goal.id,amount:value,date:date||today(),...(note?{note}:{})}]});
+    setMovingGoal(null);
+    notify(value>0?`${money(value)} guardado em ${goal.name}.`:`${money(Math.abs(value))} resgatado de ${goal.name} para a conta.`);
+  };
+  const deleteGoal = goal => {
+    const saved=goalSavedOf(data,goal.id);
+    if(!confirm(`Excluir a meta ${goal.name}?${saved>0?` Os ${money(saved)} guardados voltam ao saldo livre da conta.`:''} O histórico de movimentos dela será apagado.`)) return;
+    update({goals:(data.goals||[]).filter(g=>g.id!==goal.id),goalMovements:(data.goalMovements||[]).filter(m=>m.goalId!==goal.id)});
+    notify('Meta excluída.');
+  };
+  const saveInvestment = form => {
+    const symbol=form.symbol.trim().toUpperCase();
+    if(!symbol){notify('Informe o código do ativo (ex.: PETR4).');return;}
+    if(editingInvestment){
+      update({investments:(data.investments||[]).map(i=>i.id===editingInvestment.id?{...i,symbol,name:form.name.trim(),type:form.type,currentPrice:Number(form.currentPrice)}:i)});
+      setModal(''); setEditingInvestment(null); notify('Investimento atualizado.');
+      return;
+    }
+    if((data.investments||[]).some(i=>i.symbol===symbol&&i.quantity>0)){notify(`Você já tem ${symbol} na carteira. Use Comprar mais nele.`);return;}
+    const quantity=Number(form.quantity||0), price=Number(form.price||0);
+    if((quantity>0)!==(price>0)){notify('Para registrar a compra, informe quantidade e preço.');return;}
+    const investment={id:crypto.randomUUID(),symbol,name:form.name.trim(),type:form.type,quantity,totalCost:quantity*price,currentPrice:price,createdAt:today()};
+    update({investments:[...(data.investments||[]),investment],investmentMovements:quantity>0?[...(data.investmentMovements||[]),{id:crypto.randomUUID(),investmentId:investment.id,type:'buy',quantity,price,date:form.date||today()}]:(data.investmentMovements||[])});
+    setModal(''); setEditingInvestment(null);
+    notify(quantity>0?`Compra registrada: ${quantity} × ${symbol} por ${money(quantity*price)}.`:`${symbol} adicionado à carteira.`);
+  };
+  const operateInvestment = (investment,type,quantity,price,date) => {
+    quantity=Number(quantity); price=Number(price);
+    if(!(quantity>0)||!(price>0)){notify('Informe quantidade e preço válidos.');return;}
+    if(type==='sell'&&quantity>investment.quantity+1e-9){notify(`Você tem ${investment.quantity} de ${investment.symbol}; não dá pra vender ${quantity}.`);return;}
+    const averageCost=investment.quantity>0?investment.totalCost/investment.quantity:0;
+    const updated=type==='buy'
+      ?{...investment,quantity:investment.quantity+quantity,totalCost:investment.totalCost+quantity*price,currentPrice:price}
+      :{...investment,quantity:Math.max(0,investment.quantity-quantity),totalCost:Math.max(0,investment.totalCost-averageCost*quantity),currentPrice:price};
+    update({investments:(data.investments||[]).map(i=>i.id===investment.id?updated:i),investmentMovements:[...(data.investmentMovements||[]),{id:crypto.randomUUID(),investmentId:investment.id,type,quantity,price,date:date||today()}]});
+    setOperatingInvestment(null);
+    notify(type==='buy'?`Compra registrada: ${quantity} × ${investment.symbol} por ${money(quantity*price)}.`:`Venda registrada: ${quantity} × ${investment.symbol} por ${money(quantity*price)}, de volta pra conta.`);
+  };
+  const deleteInvestment = investment => {
+    if(!confirm(`Excluir ${investment.symbol} da carteira? As operações serão apagadas e o dinheiro aplicado volta ao saldo livre.`)) return;
+    update({investments:(data.investments||[]).filter(i=>i.id!==investment.id),investmentMovements:(data.investmentMovements||[]).filter(m=>m.investmentId!==investment.id)});
+    notify('Investimento excluído.');
+  };
   const addTransaction = form => {
     const amount=Number(form.amount); if(!form.description.trim()||!amount||amount<=0){notify('Preencha descrição e valor válido.');return;}
     const id=crypto.randomUUID(); const date=form.date||today();
@@ -306,14 +393,14 @@ export default function App(){
   const addMonths=(date,n)=>{const d=new Date(`${date}T12:00:00`);const day=d.getDate();d.setDate(1);d.setMonth(d.getMonth()+n);const last=new Date(d.getFullYear(),d.getMonth()+1,0).getDate();d.setDate(Math.min(day,last));return d.toISOString().slice(0,10);};
   const addCard = form => { if(!form.name.trim()||Number(form.limit)<=0){notify('Informe nome e limite válido.');return;} update({cards:[...cards,{id:crypto.randomUUID(),name:form.name.trim(),limit:Number(form.limit),...(Number(form.closingDay)>=1&&Number(form.closingDay)<=31?{closingDay:Number(form.closingDay)}:{}),...(Number(form.dueDay)>=1&&Number(form.dueDay)<=31?{dueDay:Number(form.dueDay)}:{})}]});setModal('');notify('Cartão cadastrado.'); };
   const payInvoice = form => { const amount=Number(form.amount);const card=cards.find(c=>c.id===form.cardId);if(!card||amount<=0){notify('Informe um pagamento válido.');return;} const due=tx.filter(t=>t.cardId===card.id).reduce((s,t)=>s+t.amount,0)-data.payments.filter(p=>p.cardId===card.id).reduce((s,p)=>s+p.amount,0);if(amount>due+0.001){notify('O pagamento não pode superar a dívida registrada.');return;} update({payments:[...data.payments,{id:crypto.randomUUID(),cardId:card.id,invoiceMonth:form.invoiceMonth,amount,date:form.date||today()}]});setModal('');notify(amount>=due-0.001?'Fatura quitada!':'Pagamento parcial registrado.'); };
-  const nav=[['dashboard','Início',LayoutDashboard],['transactions','Movimentações',ArrowLeftRight],['calendar','Calendário',CalendarDays],['cards','Cartões',CreditCard],['wealth','Patrimônio',ChartNoAxesCombined],['more','Mais',Menu]];
+  const nav=[['dashboard','Início',LayoutDashboard],['transactions','Movimentações',ArrowLeftRight],['calendar','Calendário',CalendarDays],['cards','Cartões',CreditCard],['commitments','Contas e compromissos',CalendarDays],['debts','Dívidas e empréstimos',Banknote],['reports','Relatórios',ChartNoAxesCombined],['goals','Metas financeiras',Target],['wealth','Patrimônio',Wallet]];
   if(authState==='checking') return <div className="login-shell"><div className="login-card"><div className="brand-mark">M</div><p className="muted">Carregando o Monetts…</p></div></div>;
   if(authState==='login') return <div className="login-shell"><form className="login-card" onSubmit={submitLogin}><div className="brand-mark">M</div><h1>Monetts</h1><p className="muted">Digite sua senha para acessar seus dados.</p><label className="field">Senha<input type="password" autoFocus autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} placeholder="Sua senha"/></label>{loginError&&<p className="login-error">{loginError}</p>}<button className="primary-btn full" type="submit" disabled={loggingIn||!password}><Lock size={16}/> {loggingIn?'Entrando…':'Entrar'}</button></form></div>;
   return <div className="app-shell">
-    <aside className="sidebar"><div className="brand"><div className="brand-mark">M</div><div><b>Monetts</b><small>FINANCEIRO PESSOAL</small></div></div><nav>{nav.map(([id,label,Icon])=><button key={id} className={page===id?'nav-item active':'nav-item'} onClick={()=>{if(id==='transactions'){setCardTxFilter('');setTxTab('current');}setPage(id);}}><Icon size={18}/>{label}</button>)}</nav><div className="sidebar-bottom"><button className="nav-item" onClick={()=>update({theme:data.theme==='dark'?'light':'dark'})}>{data.theme==='dark'?<Sun size={18}/>:<Moon size={18}/>}Alternar aparência</button>{authState==='cloud'&&<button className="nav-item" onClick={logout}><LogOut size={18}/>Sair</button>}<div className="private-note"><SyncIcon size={13}/> {syncLabel}</div></div></aside>
-    {drawerOpen&&<div className="mobile-drawer-backdrop" onClick={()=>setDrawerOpen(false)}><aside className="mobile-drawer" onClick={e=>e.stopPropagation()}><div className="brand"><div className="brand-mark">M</div><div><b>Monetts</b><small>FINANCEIRO PESSOAL</small></div><button className="icon-btn" onClick={()=>setDrawerOpen(false)} aria-label="Fechar menu"><X size={18}/></button></div><nav>{nav.map(([id,label,Icon])=><button key={id} className={page===id?'nav-item active':'nav-item'} onClick={()=>{if(id==='transactions'){setCardTxFilter('');setTxTab('current');}setPage(id);}}><Icon size={18}/>{label}</button>)}</nav>{authState==='cloud'&&<button className="nav-item" onClick={logout}><LogOut size={18}/>Sair</button>}<div className="private-note"><SyncIcon size={13}/> {syncLabel}</div></aside></div>}
+    <aside className="sidebar"><div className="brand"><div className="brand-mark">M</div><div><b>Monetts</b><small>FINANCEIRO PESSOAL</small></div></div><nav>{nav.map(([id,label,Icon])=><button key={id} className={page===id?'nav-item active':'nav-item'} onClick={()=>{if(id==='transactions'){setCardTxFilter('');setTxTab('current');}setPage(id);}}><Icon size={18}/>{label}</button>)}</nav><div className="sidebar-bottom"><button className="nav-item" onClick={()=>setModal('export')}><Settings size={18}/>Backup e dados</button><button className="nav-item" onClick={()=>update({theme:data.theme==='dark'?'light':'dark'})}>{data.theme==='dark'?<Sun size={18}/>:<Moon size={18}/>}Alternar aparência</button>{authState==='cloud'&&<button className="nav-item" onClick={logout}><LogOut size={18}/>Sair</button>}<div className="private-note"><SyncIcon size={13}/> {syncLabel}</div></div></aside>
+    {drawerOpen&&<div className="mobile-drawer-backdrop" onClick={()=>setDrawerOpen(false)}><aside className="mobile-drawer" onClick={e=>e.stopPropagation()}><div className="brand"><div className="brand-mark">M</div><div><b>Monetts</b><small>FINANCEIRO PESSOAL</small></div><button className="icon-btn" onClick={()=>setDrawerOpen(false)} aria-label="Fechar menu"><X size={18}/></button></div><nav>{nav.map(([id,label,Icon])=><button key={id} className={page===id?'nav-item active':'nav-item'} onClick={()=>{if(id==='transactions'){setCardTxFilter('');setTxTab('current');}setPage(id);}}><Icon size={18}/>{label}</button>)}</nav><button className="nav-item" onClick={()=>{setDrawerOpen(false);setModal('export');}}><Settings size={18}/>Backup e dados</button>{authState==='cloud'&&<button className="nav-item" onClick={logout}><LogOut size={18}/>Sair</button>}<div className="private-note"><SyncIcon size={13}/> {syncLabel}</div></aside></div>}
     <main className="main"><header className="topbar"><div className="mobile-heading"><button className="icon-btn mobile-menu-btn" onClick={()=>setDrawerOpen(true)} aria-label="Abrir menu de navegação"><Menu size={20}/></button><div><span className="eyebrow">CONTROLE FINANCEIRO</span><h1>{pageTitle(page)}</h1></div></div><div className="top-actions"><button className="icon-btn" title="Alternar tema" onClick={()=>update({theme:data.theme==='dark'?'light':'dark'})}>{data.theme==='dark'?<Sun size={18}/>:<Moon size={18}/>}</button><button className="primary-btn" onClick={()=>setModal('transaction')}><Plus size={18}/> Nova movimentação</button></div></header>
-    {page==='dashboard'&&<><section className="hero-grid"><div className="balance-card"><div className="card-top"><span>Saldo atual da conta principal</span><Wallet size={19}/></div><strong>{money(accountBalance)}</strong><div className="balance-bottom"><span>Saldo projetado</span><b>{money(projected)}</b></div><small>O saldo considera receitas, despesas da conta e pagamentos de faturas registrados.</small></div><div className="stat-card"><span>Receitas do mês</span><strong className="positive">{money(income)}</strong><small><ArrowDownLeft size={14}/> Entradas registradas</small></div><div className="stat-card"><span>Despesas do mês</span><strong className="negative">{money(expenses)}</strong><small><ArrowUpRight size={14}/> Compras e gastos registrados</small></div></section>
+    {page==='dashboard'&&<><section className="hero-grid"><div className="balance-card"><div className="card-top"><span>Saldo atual da conta principal</span><Wallet size={19}/></div><strong>{money(accountBalance)}</strong><div className="balance-bottom"><span>Saldo projetado</span><b>{money(projected)}</b></div><small>O saldo considera receitas, despesas da conta, pagamentos de faturas{(data.goalMovements||[]).reduce((s,m)=>s+m.amount,0)>0?` e ${money((data.goalMovements||[]).reduce((s,m)=>s+m.amount,0))} guardado em metas`:''}.</small></div><div className="stat-card"><span>Receitas do mês</span><strong className="positive">{money(income)}</strong><small><ArrowDownLeft size={14}/> Entradas registradas</small></div><div className="stat-card"><span>Despesas do mês</span><strong className="negative">{money(expenses)}</strong><small><ArrowUpRight size={14}/> Compras e gastos registrados</small></div></section>
     <div className="section-row"><h2>Visão mensal</h2><input type="month" value={month} onChange={e=>setMonth(e.target.value)} /></div><section className="panel-grid"><div className="panel"><div className="panel-heading"><div><h3>Resumo do mês</h3><p>Entradas e saídas registradas</p></div><Activity size={18}/></div><div className="summary-bars"><div><div className="bar-label"><span>Receitas</span><b>{money(income)}</b></div><div className="track"><i className="income-bar" style={{width:`${Math.min(100,income/Math.max(income,expenses,1)*100)}%`}}/></div></div><div><div className="bar-label"><span>Despesas</span><b>{money(expenses)}</b></div><div className="track"><i className="expense-bar" style={{width:`${Math.min(100,expenses/Math.max(income,expenses,1)*100)}%`}}/></div></div></div><div className="net-line"><span>Resultado do mês</span><b className={income-expenses>=0?'positive':'negative'}>{money(income-expenses)}</b></div></div><div className="panel"><div className="panel-heading"><div><h3>Cartões de crédito</h3><p>Saldo em aberto registrado</p></div><CreditCard size={18}/></div><div className="big-number">{money(totalDebt)}</div><p className="muted">Dívida total dos cartões, considerando pagamentos realizados.</p><button className="text-btn" onClick={()=>setPage('cards')}>Ver cartões <ChevronDown size={15}/></button></div></section>
     <section className="panel"><div className="panel-heading"><div><h3>Contas e compromissos</h3><p>Próximos vencimentos (internet, aluguel e outras)</p></div><div className="panel-actions"><button className="secondary-btn" onClick={()=>setPage('commitments')}>Ver agenda</button><button className="primary-btn" onClick={openNewBill}><Plus size={17}/> Novo compromisso</button></div></div>{upcomingBills.length===0?<p className="muted">Nenhum compromisso cadastrado. Cadastre internet, aluguel e outras contas para ver os próximos vencimentos e o saldo projetado já descontando elas.</p>:<div>{upcomingBills.map(bill=><div key={bill.id} className="net-line"><span>{bill.description} <small className="muted">· vence {fmtDate(bill.dueDate)}{bill.overdue?' (atrasada)':''} · {bill.paymentMethod==='card'?(cards.find(c=>c.id===bill.cardId)?.name||'cartão'):'conta'}</small></span><span><b className="negative">{money(bill.amount)}</b> <button className="text-btn" onClick={()=>setPayingBill(bill)}>Marcar paga</button></span></div>)}</div>}</section>
     <section className="panel transactions-panel"><div className="panel-heading"><div><h3>Movimentações recentes</h3><p>Últimos lançamentos</p></div><button className="text-btn" onClick={()=>{setCardTxFilter('');setTxTab('current');setPage('transactions');}}>Ver todas</button></div><TransactionList items={sortTxDesc(tx.filter(t=>t.date<=today())).slice(0,5)} cards={cards}/></section></>}
@@ -323,21 +410,25 @@ export default function App(){
     {page==='commitments'&&<CommitmentsPage data={data} cards={cards} days={commitmentDays} setDays={setCommitmentDays} filter={commitmentFilter} setFilter={setCommitmentFilter} onNew={openNewBill} onEdit={openEditBill} onToggle={toggleRecurringBill} onDelete={deleteRecurringBill} onPayBill={setPayingBill} onPayInvoice={item=>{setSelectedCard(item.cardId);setPaymentInvoice(item.invoiceMonth);setModal('payment');}} onViewCard={item=>{setCardTxFilter(item.cardId);setTxTab('current');setPage('transactions');}}/>}
     {page==='debts'&&<DebtsPage data={data} cards={cards} onNew={()=>setModal('debt')} onEdit={openEditBill} onPayBill={setPayingBill} onPayInvoice={item=>{setSelectedCard(item.cardId);setPaymentInvoice(item.invoiceMonth);setModal('payment');}} onViewCard={item=>{setCardTxFilter(item.cardId);setTxTab('current');setPage('transactions');}} onAgenda={()=>setPage('commitments')}/>}
     {page==='reports'&&<ReportsPage data={data} cards={cards} month={month} setMonth={setMonth}/>}
-    {page==='wealth'&&<section className="panel empty-panel"><ChartNoAxesCombined size={32}/><h3>Patrimônio e investimentos</h3><p>Esta área será construída na próxima etapa, com reservas, aplicações, aportes e rendimentos.</p></section>}
-    {page==='more'&&<section className="panel"><h3>Mais ferramentas</h3><div className="more-grid"><button onClick={()=>setPage('commitments')}><CalendarDays/>Contas e compromissos</button><button onClick={()=>setPage('debts')}><Banknote/>Dívidas e empréstimos</button><button onClick={()=>notify('Módulo de metas será implementado na próxima etapa.')}><Target/>Metas financeiras</button><button onClick={()=>setPage('reports')}><ChartNoAxesCombined/>Relatórios</button><button onClick={()=>setModal('export')}><Settings/>Backup e dados</button>{authState==='cloud'&&<button onClick={logout}><LogOut/>Sair ({syncLabel})</button>}</div></section>}
-    <footer>Monetts <span>•</span> Versão 0.10.1 <span>•</span> Valores em reais (BRL)</footer></main>
+    {page==='goals'&&<GoalsPage data={data} onNew={()=>{setEditingGoal(null);setModal('goal');}} onEdit={goal=>{setEditingGoal(goal);setModal('goal');}} onMove={(goal,type)=>setMovingGoal({goal,type})} onDelete={deleteGoal}/>}
+    {page==='wealth'&&<WealthPage data={data} accountBalance={accountBalance} benefitBalance={benefitBalance} debts={debtsOf(data)} setPage={setPage} onNewInvestment={()=>{setEditingInvestment(null);setModal('investment');}} onEditInvestment={inv=>{setEditingInvestment(inv);setModal('investment');}} onOperate={(inv,type)=>setOperatingInvestment({inv,type})} onDeleteInvestment={deleteInvestment}/>}
+    <footer>Monetts <span>•</span> Versão 0.11 <span>•</span> Valores em reais (BRL)</footer></main>
     <button className="fab" aria-label="Adicionar movimentação" onClick={()=>setModal('transaction')}><Plus/></button>
     {modal==='transaction'&&<TransactionModal cards={cards} initialDate={page==='calendar'?selectedDate:today()} onClose={()=>setModal('')} onSave={addTransaction}/>}
     {modal==='recurring'&&<RecurringBillModal cards={cards} initial={editingBill} onClose={()=>{setModal('');setEditingBill(null);}} onSave={saveRecurringBill}/>}
     {payingBill&&<PayCommitmentModal bill={payingBill} onClose={()=>setPayingBill(null)} onSave={(amount,date)=>payRecurringBill(payingBill,amount,date)}/>}
     {modal==='debt'&&<DebtModal cards={cards} onClose={()=>setModal('')} onSave={addDebt}/>}
+    {modal==='goal'&&<GoalModal initial={editingGoal} onClose={()=>{setModal('');setEditingGoal(null);}} onSave={saveGoal}/>}
+    {movingGoal&&<GoalMovementModal goal={movingGoal.goal} type={movingGoal.type} saved={goalSavedOf(data,movingGoal.goal.id)} onClose={()=>setMovingGoal(null)} onSave={(amount,date,note)=>moveGoal(movingGoal.goal,movingGoal.type,amount,date,note)}/>}
+    {modal==='investment'&&<InvestmentModal initial={editingInvestment} onClose={()=>{setModal('');setEditingInvestment(null);}} onSave={saveInvestment}/>}
+    {operatingInvestment&&<InvestmentOperationModal investment={operatingInvestment.inv} type={operatingInvestment.type} onClose={()=>setOperatingInvestment(null)} onSave={(quantity,price,date)=>operateInvestment(operatingInvestment.inv,operatingInvestment.type,quantity,price,date)}/>}
     {modal==='card'&&<CardModal onClose={()=>setModal('')} onSave={addCard}/>}
     {modal==='payment'&&<PaymentModal cards={cards} transactions={tx} payments={data.payments} initialCard={selectedCard} initialInvoice={paymentInvoice} onClose={()=>setModal('')} onSave={payInvoice}/>}
     {modal==='export'&&<div className="overlay"><div className="modal"><div className="modal-head"><h2>Backup dos dados</h2><button className="icon-btn" onClick={()=>setModal('')}><X/></button></div><p className="muted">Exporte uma cópia JSON dos seus dados. Guarde o arquivo em local seguro.</p><button className="primary-btn full" onClick={()=>{const blob=new Blob([JSON.stringify(stripInternal(data),null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='monetts-backup.json';a.click();URL.revokeObjectURL(a.href);setModal('');notify('Backup exportado.');}}>Exportar backup</button><label className="field">Restaurar backup<input type="file" accept="application/json" onChange={async e=>{try{const parsed=JSON.parse(await e.target.files[0].text());if(!parsed||!Array.isArray(parsed.cards)||!Array.isArray(parsed.transactions)||!Array.isArray(parsed.payments))throw Error();if(confirm('Substituir os dados atuais pelo backup selecionado?')){setData({...seed,...stripInternal(parsed)});setModal('');notify('Backup restaurado.');}}catch{notify('Arquivo de backup inválido.');}}}/></label></div></div>}
     {toast&&<div className="toast"><Check size={16}/>{toast}</div>}
   </div>;
 }
-function pageTitle(p){return ({dashboard:'Visão geral',transactions:'Movimentações',calendar:'Calendário financeiro',cards:'Cartões de crédito',wealth:'Patrimônio',commitments:'Contas e compromissos',debts:'Dívidas e empréstimos',reports:'Relatórios',more:'Mais opções'})[p]||'Monetts';}
+function pageTitle(p){return ({dashboard:'Visão geral',transactions:'Movimentações',calendar:'Calendário financeiro',cards:'Cartões de crédito',wealth:'Patrimônio',commitments:'Contas e compromissos',debts:'Dívidas e empréstimos',reports:'Relatórios',goals:'Metas financeiras'})[p]||'Monetts';}
 function CalendarPage({month,setMonth,selectedDate,setSelectedDate,transactions,payments,cards,onAdd}){
   const [year,monthNumber]=month.split('-').map(Number);
   const firstDay=new Date(year,monthNumber-1,1);
@@ -636,6 +727,219 @@ function ReportsPage({data,cards,month,setMonth}){
       </div>)}</div>}
     </section>
   </>;
+}
+const goalColors=['#7fb069','#5b8e7d','#f2c14e','#8e7cc3','#e07a5f','#6a9cc6','#c97b9a'];
+function GoalsPage({data,onNew,onEdit,onMove,onDelete}){
+  const goals=goalsOf(data);
+  const [openId,setOpenId]=useState('');
+  return <>
+    <div className="section-row"><div><h2>Suas metas</h2><p className="muted">Dinheiro guardado sai do saldo livre, mas não vira despesa — fica reservado pra meta.</p></div><button className="primary-btn" onClick={onNew}><Plus size={17}/> Nova meta</button></div>
+    <section className="commitment-summary">
+      <div className="stat-card"><span>Total guardado</span><strong className="positive">{money(goals.totalSaved)}</strong><small>Reservado fora do saldo livre</small></div>
+      <div className="stat-card"><span>Objetivo total</span><strong>{money(goals.totalTarget)}</strong><small>{goals.items.length} meta{goals.items.length===1?'':'s'} cadastrada{goals.items.length===1?'':'s'}</small></div>
+      <div className="stat-card"><span>Falta guardar</span><strong>{money(goals.totalRemaining)}</strong><small>Pra completar todas</small></div>
+      <div className="stat-card"><span>Progresso geral</span><strong>{goals.totalTarget>0?Math.round(goals.totalSaved/goals.totalTarget*100):0}%</strong><small>{goals.items.filter(g=>g.completed).length} concluída{goals.items.filter(g=>g.completed).length===1?'':'s'}</small></div>
+    </section>
+    {goals.items.length===0?<section className="panel empty-panel"><Target size={32}/><h3>Nenhuma meta ainda</h3><p>Crie a primeira — carro, reserva de emergência, viagem — e guarde um pouco por vez, sem misturar com o dinheiro do dia a dia.</p><button className="primary-btn" onClick={onNew}><Plus size={17}/> Criar meta</button></section>
+    :<div className="goals-grid">{goals.items.map((goal,index)=>{
+      const color=goal.color||goalColors[index%goalColors.length];
+      const open=openId===goal.id;
+      return <section className="panel goal-card" key={goal.id}>
+        <div className="goal-head">
+          <div className="goal-ring" style={{background:`conic-gradient(${color} ${goal.percent*3.6}deg, var(--surface3) 0deg)`}}><span>{Math.round(goal.percent)}%</span></div>
+          <div className="tx-info">
+            <b>{goal.name}{goal.completed&&<span className="commitment-tag">Concluída 🎉</span>}{goal.overdue&&<span className="commitment-tag">Prazo vencido</span>}</b>
+            <small>{money(goal.saved)} de {money(goal.targetAmount)}{goal.deadline?` · até ${fmtDate(goal.deadline)}`:''}</small>
+            <small>{goal.completed?'Meta batida. Pode resgatar quando for usar.':goal.monthlyNeeded?`Faltam ${money(goal.remaining)} · guardar ${money(goal.monthlyNeeded)}/mês por ${goal.monthsLeft} ${goal.monthsLeft===1?'mês':'meses'} chega lá`:`Faltam ${money(goal.remaining)}`}</small>
+          </div>
+        </div>
+        <div className="track debt-track"><i style={{width:`${goal.percent}%`,background:color}}/></div>
+        <div className="goal-actions">
+          <button className="primary-btn compact-btn" onClick={()=>onMove(goal,'save')}>Guardar</button>
+          <button className="secondary-btn compact-btn" disabled={goal.saved<=0} onClick={()=>onMove(goal,'withdraw')}>Resgatar</button>
+          <button className="text-btn" onClick={()=>setOpenId(open?'':goal.id)}>{open?'Ocultar histórico':'Histórico'}</button>
+          <span className="goal-actions-spacer"/>
+          <button className="icon-btn subtle" title="Editar" onClick={()=>onEdit(goal)}><Pencil size={16}/></button>
+          <button className="icon-btn subtle" title="Excluir" onClick={()=>onDelete(goal)}><Trash2 size={16}/></button>
+        </div>
+        {open&&<div className="pie-purchases goal-history">{goal.movements.length===0?<p className="muted">Nenhum movimento ainda. Toque em Guardar pra começar.</p>:goal.movements.map(m=><div className="pie-purchase" key={m.id}>
+          <div className="tx-info"><b>{m.amount>0?'Guardado':'Resgatado'}{m.note?` · ${m.note}`:''}</b><small>{fmtDate(m.date)}</small></div>
+          <strong className={m.amount>0?'positive':'negative'}>{m.amount>0?'+':'−'} {money(Math.abs(m.amount))}</strong>
+        </div>)}</div>}
+      </section>;
+    })}</div>}
+  </>;
+}
+function GoalModal({initial,onClose,onSave}){
+  const [name,setName]=useState(initial?.name||'');
+  const [targetAmount,setTargetAmount]=useState(initial?.targetAmount??'');
+  const [deadline,setDeadline]=useState(initial?.deadline||'');
+  const [color,setColor]=useState(initial?.color||goalColors[0]);
+  return <ModalShell title={initial?'Editar meta':'Nova meta'} onClose={onClose}>
+    <form onSubmit={e=>{e.preventDefault();onSave({name,targetAmount:Number(String(targetAmount).replace(',','.')),deadline,color});}}>
+      <label className="field">Nome da meta<input required value={name} onChange={e=>setName(e.target.value)} placeholder="Ex.: Carro, Reserva de emergência, Viagem"/></label>
+      <div className="form-row">
+        <label className="field">Valor alvo (R$)<input required type="number" min="0.01" step="0.01" value={targetAmount} onChange={e=>setTargetAmount(e.target.value)} placeholder="0,00"/></label>
+        <label className="field">Prazo (opcional)<input type="date" value={deadline} onChange={e=>setDeadline(e.target.value)}/></label>
+      </div>
+      <div className="field"><span>Cor</span><div className="goal-color-row">{goalColors.map(c=><button type="button" key={c} aria-label={`Cor ${c}`} className={`goal-color${color===c?' selected':''}`} style={{background:c}} onClick={()=>setColor(c)}/>)}</div></div>
+      <p className="hint">Com prazo, o Monetts calcula quanto guardar por mês pra chegar lá. Sem prazo, você guarda no seu ritmo.</p>
+      <div className="modal-actions"><button type="button" className="secondary-btn" onClick={onClose}>Cancelar</button><button className="primary-btn">{initial?'Salvar alterações':'Criar meta'}</button></div>
+    </form>
+  </ModalShell>;
+}
+function GoalMovementModal({goal,type,saved,onClose,onSave}){
+  const [amount,setAmount]=useState('');
+  const [date,setDate]=useState(today());
+  const [note,setNote]=useState('');
+  const withdraw=type==='withdraw';
+  return <ModalShell title={withdraw?`Resgatar de ${goal.name}`:`Guardar em ${goal.name}`} onClose={onClose}>
+    <form onSubmit={e=>{e.preventDefault();onSave(Number(String(amount).replace(',','.')),date,note.trim());}}>
+      <div className="invoice-summary"><small>Guardado nesta meta</small><strong>{money(saved)}</strong></div>
+      <label className="field">Valor (R$)<input required type="number" min="0.01" step="0.01" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="0,00"/></label>
+      <div className="form-row">
+        <label className="field">Data<input required type="date" value={date} onChange={e=>setDate(e.target.value)}/></label>
+        <label className="field">Nota (opcional)<input value={note} onChange={e=>setNote(e.target.value)} placeholder="Ex.: sobra do mês"/></label>
+      </div>
+      <p className="hint">{withdraw?'O valor volta pro saldo livre da conta.':'O valor sai do saldo livre da conta e fica reservado — não conta como despesa no relatório.'}</p>
+      <div className="modal-actions"><button type="button" className="secondary-btn" onClick={onClose}>Cancelar</button><button className="primary-btn">{withdraw?'Confirmar resgate':'Guardar'}</button></div>
+    </form>
+  </ModalShell>;
+}
+function WealthPage({data,accountBalance,benefitBalance,debts,setPage,onNewInvestment,onEditInvestment,onOperate,onDeleteInvestment}){
+  const goals=goalsOf(data);
+  const investments=investmentsOf(data);
+  const assets=[
+    {name:'Saldo livre em conta',amount:accountBalance},
+    {name:'Vale-alimentação (V.A)',amount:benefitBalance},
+    {name:'Guardado em metas',amount:goals.totalSaved},
+    {name:'Investimentos (valor atual)',amount:investments.totalValue},
+  ];
+  const liabilities=[
+    {name:'Cartões de crédito',amount:debts.cardsTotal},
+    {name:'Empréstimos restantes',amount:debts.loansTotalKnown},
+  ];
+  const totalAssets=assets.reduce((s,a)=>s+a.amount,0);
+  const totalLiabilities=liabilities.reduce((s,a)=>s+a.amount,0);
+  const netWorth=totalAssets-totalLiabilities;
+  const [openId,setOpenId]=useState('');
+  const breakdown=(title,items,total,negative=false)=>(
+    <section className="panel">
+      <div className="panel-heading"><div><h3>{title}</h3></div><strong className={negative?'negative':'positive'}>{money(total)}</strong></div>
+      <div className="tx-list">{items.map(item=><div className="net-line report-committed" key={item.name}><span>{item.name}</span><b className={negative?'negative':''}>{money(item.amount)}</b></div>)}</div>
+    </section>
+  );
+  return <>
+    <div className="section-row"><div><h2>Patrimônio líquido</h2><p className="muted">O que você tem menos o que você deve, juntando conta, vale, metas, investimentos e dívidas.</p></div></div>
+    <section className="hero-card wealth-hero">
+      <div><span>Patrimônio líquido</span><strong className={netWorth<0?'negative':''}>{money(netWorth)}</strong><small>Ativos {money(totalAssets)} · Dívidas {money(totalLiabilities)}</small></div>
+      <div className="wealth-hero-actions">
+        <button className="secondary-btn" onClick={()=>setPage('goals')}>Ver metas</button>
+        <button className="secondary-btn" onClick={()=>setPage('debts')}>Ver dívidas</button>
+      </div>
+    </section>
+    <div className="panel-grid report-grid">
+      {breakdown('O que você tem',assets,totalAssets)}
+      {breakdown('O que você deve',liabilities,totalLiabilities,true)}
+    </div>
+    <section className="panel report-daily">
+      <div className="panel-heading"><div><h3>Guardado em metas</h3><p>Reserva fora do saldo livre, meta a meta.</p></div><button className="text-btn" onClick={()=>setPage('goals')}>Abrir metas</button></div>
+      {goals.items.length===0?<p className="muted">Nenhuma meta ainda. Crie uma na aba Metas financeiras e o guardado aparece aqui.</p>
+      :<div className="tx-list">{goals.items.map(goal=><div className="tx-row" key={goal.id}>
+        <div className="tx-info"><b>{goal.name}</b><small>{Math.round(goal.percent)}% de {money(goal.targetAmount)}{goal.deadline?` · até ${fmtDate(goal.deadline)}`:''}</small>
+        <div className="track debt-track"><i style={{width:`${goal.percent}%`,background:goal.color||'#7fb069'}}/></div></div>
+        <strong className="positive">{money(goal.saved)}</strong>
+      </div>)}</div>}
+    </section>
+    <div className="section-row"><div><h2>Investimentos</h2><p className="muted">Sua carteira: comprar sai da conta e vira ativo, vender volta pra conta. O preço atual você atualiza quando quiser — ou me pede por mensagem.</p></div>
+      <button className="primary-btn" onClick={onNewInvestment}><Plus size={17}/> Novo investimento</button></div>
+    <section className="commitment-summary">
+      <div className="stat-card"><span>Valor atual</span><strong>{money(investments.totalValue)}</strong><small>{investments.items.length} ativo{investments.items.length===1?'':'s'} na carteira</small></div>
+      <div className="stat-card"><span>Total aplicado</span><strong>{money(investments.totalCost)}</strong><small>Custo das posições abertas</small></div>
+      <div className="stat-card"><span>Lucro / prejuízo</span><strong className={investments.totalProfit>=0?'positive':'negative'}>{money(investments.totalProfit)}</strong><small>{investments.totalProfitPercent>=0?'▲':'▼'} {Math.abs(investments.totalProfitPercent).toFixed(1).replace('.',',')}% sobre o aplicado</small></div>
+      <div className="stat-card"><span>Patrimônio líquido</span><strong className={netWorth<0?'negative':'positive'}>{money(netWorth)}</strong><small>Com investimentos incluídos</small></div>
+    </section>
+    {investments.items.length===0?<section className="panel empty-panel"><ChartNoAxesCombined size={32}/><h3>Nenhum investimento ainda</h3><p>Adicione sua primeira ação, FII ou outro ativo: código, quantidade e preço da compra, igual ao app do banco.</p><button className="primary-btn" onClick={onNewInvestment}><Plus size={17}/> Adicionar investimento</button></section>
+    :<div className="goals-grid">{investments.items.map(inv=>{
+      const open=openId===inv.id;
+      const share=investments.totalValue>0?inv.currentValue/investments.totalValue*100:0;
+      return <section className="panel goal-card" key={inv.id}>
+        <div className="goal-head">
+          <div className="investment-badge">{inv.symbol.slice(0,4)}</div>
+          <div className="tx-info">
+            <b>{inv.symbol}<span className="commitment-tag">{inv.type}</span></b>
+            <small>{inv.name||'Sem nome'} · {share.toFixed(1).replace('.',',')}% da carteira</small>
+            <small>{inv.quantity} × preço atual {money(inv.currentPrice)} · preço médio {money(inv.averagePrice)}</small>
+          </div>
+          <div className="investment-value"><strong>{money(inv.currentValue)}</strong><small className={inv.profit>=0?'positive':'negative'}>{inv.profit>=0?'▲':'▼'} {money(Math.abs(inv.profit))} ({Math.abs(inv.profitPercent).toFixed(1).replace('.',',')}%)</small></div>
+        </div>
+        <div className="goal-actions">
+          <button className="primary-btn compact-btn" onClick={()=>onOperate(inv,'buy')}>Comprar mais</button>
+          <button className="secondary-btn compact-btn" disabled={inv.quantity<=0} onClick={()=>onOperate(inv,'sell')}>Vender</button>
+          <button className="text-btn" onClick={()=>setOpenId(open?'':inv.id)}>{open?'Ocultar operações':'Operações'}</button>
+          <span className="goal-actions-spacer"/>
+          <button className="icon-btn subtle" title="Editar / atualizar preço" onClick={()=>onEditInvestment(inv)}><Pencil size={16}/></button>
+          <button className="icon-btn subtle" title="Excluir" onClick={()=>onDeleteInvestment(inv)}><Trash2 size={16}/></button>
+        </div>
+        {open&&<div className="pie-purchases goal-history">{inv.movements.length===0?<p className="muted">Nenhuma operação registrada.</p>:inv.movements.map(m=><div className="pie-purchase" key={m.id}>
+          <div className="tx-info"><b>{m.type==='buy'?'Compra':'Venda'} · {m.quantity} × {money(m.price)}</b><small>{fmtDate(m.date)}</small></div>
+          <strong className={m.type==='buy'?'negative':'positive'}>{m.type==='buy'?'−':'+'} {money(m.quantity*m.price)}</strong>
+        </div>)}</div>}
+      </section>;
+    })}</div>}
+  </>;
+}
+function InvestmentModal({initial,onClose,onSave}){
+  const [symbol,setSymbol]=useState(initial?.symbol||'');
+  const [name,setName]=useState(initial?.name||'');
+  const [type,setType]=useState(initial?.type||'Ação');
+  const [quantity,setQuantity]=useState('');
+  const [price,setPrice]=useState('');
+  const [date,setDate]=useState(today());
+  const [currentPrice,setCurrentPrice]=useState(initial?.currentPrice??'');
+  const total=(Number(String(quantity).replace(',','.'))||0)*(Number(String(price).replace(',','.'))||0);
+  return <ModalShell title={initial?`Editar ${initial.symbol}`:'Novo investimento'} onClose={onClose}>
+    <form onSubmit={e=>{e.preventDefault();onSave(initial
+      ?{symbol,name,type,currentPrice:Number(String(currentPrice).replace(',','.'))}
+      :{symbol,name,type,quantity:Number(String(quantity).replace(',','.')),price:Number(String(price).replace(',','.')),date});}}>
+      <div className="form-row">
+        <label className="field">Código do ativo<input required value={symbol} onChange={e=>setSymbol(e.target.value.toUpperCase())} placeholder="Ex.: PETR4, MXRF11, BTC"/></label>
+        <label className="field">Tipo<select value={type} onChange={e=>setType(e.target.value)}>{['Ação','FII','ETF','Cripto','Renda fixa','Outro'].map(t=><option key={t}>{t}</option>)}</select></label>
+      </div>
+      <label className="field">Nome (opcional)<input value={name} onChange={e=>setName(e.target.value)} placeholder="Ex.: Petrobras PN"/></label>
+      {initial
+        ?<label className="field">Preço atual (R$)<input required type="number" min="0" step="0.01" value={currentPrice} onChange={e=>setCurrentPrice(e.target.value)} placeholder="0,00"/></label>
+        :<>
+          <div className="form-row">
+            <label className="field">Quantidade<input type="number" min="0" step="any" value={quantity} onChange={e=>setQuantity(e.target.value)} placeholder="Ex.: 10"/></label>
+            <label className="field">Preço por unidade (R$)<input type="number" min="0" step="0.01" value={price} onChange={e=>setPrice(e.target.value)} placeholder="0,00"/></label>
+          </div>
+          <label className="field">Data da compra<input type="date" value={date} onChange={e=>setDate(e.target.value)}/></label>
+          <div className="invoice-summary"><small>Total da compra (sai do saldo livre)</small><strong>{money(total)}</strong></div>
+          <p className="hint">Quantidade e preço são a compra inicial. Se ainda não comprou, deixe em branco e registre depois em Comprar mais.</p>
+        </>}
+      <div className="modal-actions"><button type="button" className="secondary-btn" onClick={onClose}>Cancelar</button><button className="primary-btn">{initial?'Salvar alterações':'Adicionar à carteira'}</button></div>
+    </form>
+  </ModalShell>;
+}
+function InvestmentOperationModal({investment,type,onClose,onSave}){
+  const [quantity,setQuantity]=useState('');
+  const [price,setPrice]=useState(investment.currentPrice||'');
+  const [date,setDate]=useState(today());
+  const total=(Number(String(quantity).replace(',','.'))||0)*(Number(String(price).replace(',','.'))||0);
+  const sell=type==='sell';
+  return <ModalShell title={`${sell?'Vender':'Comprar'} ${investment.symbol}`} onClose={onClose}>
+    <form onSubmit={e=>{e.preventDefault();onSave(Number(String(quantity).replace(',','.')),Number(String(price).replace(',','.')),date);}}>
+      <div className="invoice-summary"><small>Você tem</small><strong>{investment.quantity} × {investment.symbol}</strong></div>
+      <div className="form-row">
+        <label className="field">Quantidade<input required type="number" min="0.00000001" step="any" value={quantity} onChange={e=>setQuantity(e.target.value)} placeholder="Ex.: 10"/></label>
+        <label className="field">Preço por unidade (R$)<input required type="number" min="0.01" step="0.01" value={price} onChange={e=>setPrice(e.target.value)} placeholder="0,00"/></label>
+      </div>
+      <label className="field">Data<input required type="date" value={date} onChange={e=>setDate(e.target.value)}/></label>
+      <div className="invoice-summary"><small>{sell?'Total que volta pra conta':'Total que sai do saldo livre'}</small><strong>{money(total)}</strong></div>
+      <div className="modal-actions"><button type="button" className="secondary-btn" onClick={onClose}>Cancelar</button><button className="primary-btn">{sell?'Confirmar venda':'Confirmar compra'}</button></div>
+    </form>
+  </ModalShell>;
 }
 function CardInvoices({card,transactions,payments,cards}){
   const [tab,setTab]=useState('next');

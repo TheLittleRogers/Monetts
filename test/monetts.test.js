@@ -17,7 +17,15 @@ import {
   applyCreateRecurringBill,
   applyPayRecurringBill,
   listCommitments,
+  applyCreateGoal,
+  applyCreateInvestment,
+  applyInvestmentOperation,
+  applyPatchInvestment,
+  buildWealth,
+  applyDeleteGoal,
+  applyGoalMovement,
   buildReport,
+  listGoals,
   listDebts,
   listUpcomingBills,
   applyDeleteTransaction,
@@ -395,4 +403,58 @@ test('relatório mensal: categorias, formas, comparação e fatura sem duplicar'
   assert.equal(report.topExpenses[0].description, 'Mercado');
   assert.equal(report.daily.find((d) => d.day === 6).amount, 300);
   assert.ok(report.committedNextMonths.length >= 1);
+});
+
+
+test('metas: guardar sai do saldo livre sem virar despesa, resgatar devolve', () => {
+  let doc = { ...emptyDoc(), balance: 2000 };
+  doc = applyCreateGoal(doc, { name: 'Carro', targetAmount: 9000, deadline: '2027-06-30' }, { idGen: () => 'car', today: '2026-12-25' }).doc;
+  doc = applyGoalMovement(doc, { goalId: 'car', amount: 1500, date: '2026-12-25' }, { idGen: () => 'm1' }).doc;
+
+  let summary = summarize(doc, '2026-12', '2026-12-25');
+  assert.equal(summary.accountBalance, 500); // 2000 - 1500 guardado
+  assert.equal(summary.expenses, 0); // guardar não é despesa de consumo
+  assert.equal(summary.goals.totalSaved, 1500);
+  const goal = summary.goals.items[0];
+  assert.equal(goal.remaining, 7500);
+  assert.equal(goal.percent, 16.7);
+  assert.equal(goal.monthlyNeeded, 1071.43); // 7500 em 7 meses (jan-jun + dez)
+
+  assert.ok(applyGoalMovement(doc, { goalId: 'car', amount: -2000 }).error); // resgate maior que o guardado
+  doc = applyGoalMovement(doc, { goalId: 'car', amount: -500, date: '2026-12-26' }).doc;
+  summary = summarize(doc, '2026-12', '2026-12-26');
+  assert.equal(summary.accountBalance, 1000);
+  assert.equal(listGoals(doc, '2026-12-26').items[0].saved, 1000);
+
+  doc = applyDeleteGoal(doc, 'car').doc;
+  assert.equal(summarize(doc, '2026-12', '2026-12-26').accountBalance, 2000); // excluir devolve o guardado
+  assert.equal(listGoals(doc).items.length, 0);
+});
+
+
+test('investimentos e patrimônio: comprar vira ativo, vender volta pra conta', () => {
+  let doc = { ...emptyDoc(), balance: 2000 };
+  doc = applyCreateInvestment(doc, { symbol: 'petr4', name: 'Petrobras PN', quantity: 10, price: 38.5, date: '2026-12-25' }, { idGen: () => 'petr' }).doc;
+  let summary = summarize(doc, '2026-12', '2026-12-25');
+  assert.equal(summary.accountBalance, 1615); // 2000 - 385 da compra
+  assert.equal(summary.expenses, 0); // comprar ação não é despesa
+  assert.equal(summary.investments.totalValue, 385);
+  assert.equal(summary.wealth.assets.investments, 385);
+  assert.equal(summary.wealth.netWorth, 2000); // conta 1615 + ativo 385
+
+  // preço sobe: patrimônio acompanha sem mexer na conta
+  doc = applyPatchInvestment(doc, 'petr', { currentPrice: 42 }).doc;
+  summary = summarize(doc, '2026-12', '2026-12-26');
+  assert.equal(summary.investments.totalValue, 420);
+  assert.equal(summary.investments.totalProfit, 35);
+  assert.equal(summary.wealth.netWorth, 2035);
+
+  // vende metade a 42: volta pra conta, custo médio proporcional
+  assert.ok(applyInvestmentOperation(doc, { investmentId: 'petr', type: 'sell', quantity: 20, price: 42 }).error);
+  doc = applyInvestmentOperation(doc, { investmentId: 'petr', type: 'sell', quantity: 5, price: 42, date: '2026-12-27' }).doc;
+  summary = summarize(doc, '2026-12', '2026-12-27');
+  assert.equal(summary.accountBalance, 1825); // 1615 + 210 da venda
+  assert.equal(summary.investments.items[0].quantity, 5);
+  assert.equal(summary.investments.items[0].totalCost, 192.5);
+  assert.equal(buildWealth(doc, '2026-12-27').netWorth, 2035);
 });
