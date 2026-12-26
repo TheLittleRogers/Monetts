@@ -498,3 +498,19 @@ test('contas pessoais: saldos separados, cartão vinculado e total somando', () 
   assert.equal(summarize(doc, '2026-12', '2026-12-26').accountBalance, before);
   assert.equal(accountBalanceOf(doc, 'it', '2026-12-26'), 550); // 120 + 430 que estavam no Nubank
 });
+
+test('compromisso pago sai da conta escolhida, não da primeira', () => {
+  let doc = { ...emptyDoc(), accounts: [
+    { id: 'nu', name: 'Nubank', initialBalance: 500 },
+    { id: 'it', name: 'Itaú', initialBalance: 500 },
+  ] };
+  doc = applyCreateRecurringBill(doc, {
+    description: 'Internet', amount: 105, category: 'Moradia', dueDay: 30, paymentMethod: 'account', accountId: 'it',
+  }, { idGen: () => 'net' }).doc;
+  const paid = applyPayRecurringBill(doc, { id: 'net', month: '2026-12', date: '2026-12-30' }, { today: '2026-12-30' });
+  assert.equal(paid.transaction.accountId, 'it');
+  assert.equal(accountBalanceOf(paid.doc, 'nu', '2026-12-30'), 500);
+  assert.equal(accountBalanceOf(paid.doc, 'it', '2026-12-30'), 395);
+  // conta inválida não lança
+  assert.ok(applyPayRecurringBill(doc, { id: 'net', month: '2026-12', accountId: 'conta-principal' }, { today: '2026-12-30' }).error);
+});

@@ -1358,6 +1358,8 @@ export function applyPayRecurringBill(doc, input, { idGen = () => crypto.randomU
   if (!(amount > 0)) return { error: 'Informe um valor válido maior que zero.' };
   const date = input?.date || today;
   if (!isValidDateString(date)) return { error: 'Data inválida (use YYYY-MM-DD).' };
+  const accountId = bill.paymentMethod === 'card' ? null : (input?.accountId || bill.accountId || defaultAccountId(current));
+  if (accountId && !current.accounts.some((a) => a.id === accountId)) return { error: 'Conta não encontrada. Informe um accountId válido.' };
   const transaction = {
     id: idGen(),
     description: bill.description,
@@ -1366,7 +1368,7 @@ export function applyPayRecurringBill(doc, input, { idGen = () => crypto.randomU
     category: bill.category || 'Outros',
     date,
     paymentMethod: bill.paymentMethod === 'card' ? 'card' : 'account',
-    ...(bill.paymentMethod === 'card' && bill.cardId ? { cardId: bill.cardId } : {}),
+    ...(bill.paymentMethod === 'card' && bill.cardId ? { cardId: bill.cardId } : accountId ? { accountId } : {}),
     recurringBillId: bill.id,
     recurringMonth: month,
   };

@@ -319,7 +319,7 @@ export default function App(){
       ...(frequency==='yearly'?{dueMonth:Number(form.dueMonth)}:{}),
       ...(frequency==='once'?{dueDate:form.dueDate}:{}),
       paymentMethod:form.paymentMethod,
-      ...(form.paymentMethod==='card'?{cardId:form.cardId}:{}),
+      ...(form.paymentMethod==='card'?{cardId:form.cardId}:form.accountId?{accountId:form.accountId}:{}),
       ...(editingBill?.startMonth?{startMonth:editingBill.startMonth}:{}),
       ...(editingBill?.kind&&frequency==='monthly'?{kind:editingBill.kind}:{}),
       ...(editingBill?.totalInstallments&&frequency==='monthly'?{totalInstallments:editingBill.totalInstallments}:{}),
@@ -330,10 +330,10 @@ export default function App(){
     setModal(''); setEditingBill(null);
     notify(editingBill?'Compromisso atualizado.':'Compromisso cadastrado.');
   };
-  const payRecurringBill = (bill,amount=Number(bill.amount),date=today()) => {
+  const payRecurringBill = (bill,amount=Number(bill.amount),date=today(),accountId='') => {
     if(tx.some(t=>t.recurringBillId===bill.id&&t.recurringMonth===bill.month)){notify('Esse compromisso já está marcado como pago neste período.');return;}
     if(!(Number(amount)>0)){notify('Informe um valor válido.');return;}
-    update({transactions:[...tx,{id:crypto.randomUUID(),description:bill.description,amount:Number(amount),type:'expense',category:bill.category||'Outros',date,paymentMethod:bill.paymentMethod==='card'?'card':'account',...(bill.paymentMethod==='card'&&bill.cardId?{cardId:bill.cardId}:{}),recurringBillId:bill.id,recurringMonth:bill.month}]});
+    update({transactions:[...tx,{id:crypto.randomUUID(),description:bill.description,amount:Number(amount),type:'expense',category:bill.category||'Outros',date,paymentMethod:bill.paymentMethod==='card'?'card':'account',...(bill.paymentMethod==='card'&&bill.cardId?{cardId:bill.cardId}:accountId?{accountId}:bill.accountId?{accountId:bill.accountId}:{}),recurringBillId:bill.id,recurringMonth:bill.month}]});
     setPayingBill(null);
     notify(`${bill.description} marcado como pago.`);
   };
@@ -343,7 +343,7 @@ export default function App(){
     const installments=Math.max(1,Number(form.installments)||0);
     if(!form.description.trim()||!(Number(form.amount)>0)||!installments||!(Number(form.dueDay)>=1&&Number(form.dueDay)<=31)||!form.startMonth){notify('Preencha nome, parcela, quantidade, dia e primeiro vencimento.');return;}
     if(form.paymentMethod==='card'&&!form.cardId){notify('Selecione um cartão.');return;}
-    const bill={id:crypto.randomUUID(),description:form.description.trim(),amount:Number(form.amount),category:'Empréstimos',kind:'debt',frequency:'monthly',variable:false,totalInstallments:installments,dueDay:Number(form.dueDay),startMonth:form.startMonth,endMonth:shiftMonthKey(form.startMonth,installments-1),paymentMethod:form.paymentMethod,...(form.paymentMethod==='card'?{cardId:form.cardId}:{}),active:true};
+    const bill={id:crypto.randomUUID(),description:form.description.trim(),amount:Number(form.amount),category:'Empréstimos',kind:'debt',frequency:'monthly',variable:false,totalInstallments:installments,dueDay:Number(form.dueDay),startMonth:form.startMonth,endMonth:shiftMonthKey(form.startMonth,installments-1),paymentMethod:form.paymentMethod,...(form.paymentMethod==='card'?{cardId:form.cardId}:form.accountId?{accountId:form.accountId}:{}),active:true};
     update({recurringBills:[...(data.recurringBills||[]),bill]});
     setModal('');
     notify('Dívida cadastrada. Ela também entra na agenda de compromissos.');
@@ -355,11 +355,11 @@ export default function App(){
     setModal(''); setEditingGoal(null);
     notify(editingGoal?'Meta atualizada.':'Meta criada. Agora é guardar um pouco por vez.');
   };
-  const moveGoal = (goal,type,amount,date,note) => {
+  const moveGoal = (goal,type,amount,date,note,accountId) => {
     const value=type==='withdraw'?-Math.abs(Number(amount)):Math.abs(Number(amount));
     if(!value){notify('Informe um valor válido.');return;}
     if(value<0&&Math.abs(value)>goalSavedOf(data,goal.id)+0.005){notify('Resgate maior que o valor guardado nesta meta.');return;}
-    update({goalMovements:[...(data.goalMovements||[]),{id:crypto.randomUUID(),goalId:goal.id,amount:value,date:date||today(),...(note?{note}:{})}]});
+    update({goalMovements:[...(data.goalMovements||[]),{id:crypto.randomUUID(),goalId:goal.id,amount:value,date:date||today(),accountId:accountId||accountsOf(data)[0]?.id,...(note?{note}:{})}]});
     setMovingGoal(null);
     notify(value>0?`${money(value)} guardado em ${goal.name}.`:`${money(Math.abs(value))} resgatado de ${goal.name} para a conta.`);
   };
@@ -381,11 +381,11 @@ export default function App(){
     const quantity=Number(form.quantity||0), price=Number(form.price||0);
     if((quantity>0)!==(price>0)){notify('Para registrar a compra, informe quantidade e preço.');return;}
     const investment={id:crypto.randomUUID(),symbol,name:form.name.trim(),type:form.type,quantity,totalCost:quantity*price,currentPrice:price,createdAt:today()};
-    update({investments:[...(data.investments||[]),investment],investmentMovements:quantity>0?[...(data.investmentMovements||[]),{id:crypto.randomUUID(),investmentId:investment.id,type:'buy',quantity,price,date:form.date||today()}]:(data.investmentMovements||[])});
+    update({investments:[...(data.investments||[]),investment],investmentMovements:quantity>0?[...(data.investmentMovements||[]),{id:crypto.randomUUID(),investmentId:investment.id,type:'buy',quantity,price,date:form.date||today(),accountId:form.accountId||accountsOf(data)[0]?.id}]:(data.investmentMovements||[])});
     setModal(''); setEditingInvestment(null);
     notify(quantity>0?`Compra registrada: ${quantity} × ${symbol} por ${money(quantity*price)}.`:`${symbol} adicionado à carteira.`);
   };
-  const operateInvestment = (investment,type,quantity,price,date) => {
+  const operateInvestment = (investment,type,quantity,price,date,accountId) => {
     quantity=Number(quantity); price=Number(price);
     if(!(quantity>0)||!(price>0)){notify('Informe quantidade e preço válidos.');return;}
     if(type==='sell'&&quantity>investment.quantity+1e-9){notify(`Você tem ${investment.quantity} de ${investment.symbol}; não dá pra vender ${quantity}.`);return;}
@@ -393,7 +393,7 @@ export default function App(){
     const updated=type==='buy'
       ?{...investment,quantity:investment.quantity+quantity,totalCost:investment.totalCost+quantity*price,currentPrice:price}
       :{...investment,quantity:Math.max(0,investment.quantity-quantity),totalCost:Math.max(0,investment.totalCost-averageCost*quantity),currentPrice:price};
-    update({investments:(data.investments||[]).map(i=>i.id===investment.id?updated:i),investmentMovements:[...(data.investmentMovements||[]),{id:crypto.randomUUID(),investmentId:investment.id,type,quantity,price,date:date||today()}]});
+    update({investments:(data.investments||[]).map(i=>i.id===investment.id?updated:i),investmentMovements:[...(data.investmentMovements||[]),{id:crypto.randomUUID(),investmentId:investment.id,type,quantity,price,date:date||today(),accountId:accountId||accountsOf(data)[0]?.id}]});
     setOperatingInvestment(null);
     notify(type==='buy'?`Compra registrada: ${quantity} × ${investment.symbol} por ${money(quantity*price)}.`:`Venda registrada: ${quantity} × ${investment.symbol} por ${money(quantity*price)}, de volta pra conta.`);
   };
@@ -472,6 +472,7 @@ export default function App(){
     wealth:{label:'Novo investimento',run:()=>{setEditingInvestment(null);setModal('investment');}},
   };
   const addAction=addActions[page]||addActions.dashboard;
+  const accountsWithBalance=accountsOf(data).map(a=>({...a,balance:accountBalanceOf(data,a.id)}));
   if(authState==='checking') return <div className="login-shell"><div className="login-card"><div className="brand-mark">M</div><p className="muted">Carregando o Monetts…</p></div></div>;
   if(authState==='login') return <div className="login-shell"><form className="login-card" onSubmit={submitLogin}><div className="brand-mark">M</div><h1>Monetts</h1><p className="muted">Digite sua senha para acessar seus dados.</p><label className="field">Senha<input type="password" autoFocus autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} placeholder="Sua senha"/></label>{loginError&&<p className="login-error">{loginError}</p>}<button className="primary-btn full" type="submit" disabled={loggingIn||!password}><Lock size={16}/> {loggingIn?'Entrando…':'Entrar'}</button></form></div>;
   return <div className="app-shell">
@@ -490,7 +491,7 @@ export default function App(){
     {page==='reports'&&<ReportsPage data={data} cards={cards} month={month} setMonth={setMonth}/>}
     {page==='goals'&&<GoalsPage data={data} onNew={()=>{setEditingGoal(null);setModal('goal');}} onEdit={goal=>{setEditingGoal(goal);setModal('goal');}} onMove={(goal,type)=>setMovingGoal({goal,type})} onDelete={deleteGoal}/>}
     {page==='wealth'&&<WealthPage data={data} accountBalance={accountBalance} benefitBalance={benefitBalance} debts={debtsOf(data)} setPage={setPage} onNewInvestment={()=>{setEditingInvestment(null);setModal('investment');}} onEditInvestment={inv=>{setEditingInvestment(inv);setModal('investment');}} onOperate={(inv,type)=>setOperatingInvestment({inv,type})} onDeleteInvestment={deleteInvestment}/>}
-    <footer>Monetts <span>•</span> Versão 0.13.1 <span>•</span> Valores em reais (BRL)</footer></main>
+    <footer>Monetts <span>•</span> Versão 0.13.2 <span>•</span> Valores em reais (BRL)</footer></main>
     <button className="fab" aria-label={addAction.label} title={addAction.label} onClick={addAction.run}><Plus/></button>
     {showBalances&&<ModalShell title="Saldo por conta" onClose={()=>setShowBalances(false)}>
       <div className="tx-list">{accountsOf(data).map((account,index)=><div className="tx-row" key={account.id}>
@@ -502,16 +503,16 @@ export default function App(){
       <div className="modal-actions"><button className="secondary-btn" onClick={toggleHideBalance}>{hideBalance?<Eye size={15}/>:<EyeOff size={15}/>} {hideBalance?'Mostrar valores':'Esconder valores'}</button><button className="primary-btn" onClick={()=>{setShowBalances(false);setPage('cards');}}>Abrir contas</button></div>
     </ModalShell>}
     {modal==='account'&&<AccountModal initial={editingAccount} currentBalance={editingAccount?accountBalanceOf(data,editingAccount.id):0} onClose={()=>{setModal('');setEditingAccount(null);}} onSave={saveAccount}/>}
-    {modal==='transaction'&&<TransactionModal cards={cards} accounts={accountsOf(data)} initialDate={page==='calendar'?selectedDate:today()} onClose={()=>setModal('')} onSave={addTransaction}/>}
-    {modal==='recurring'&&<RecurringBillModal cards={cards} initial={editingBill} onClose={()=>{setModal('');setEditingBill(null);}} onSave={saveRecurringBill}/>}
-    {payingBill&&<PayCommitmentModal bill={payingBill} onClose={()=>setPayingBill(null)} onSave={(amount,date)=>payRecurringBill(payingBill,amount,date)}/>}
-    {modal==='debt'&&<DebtModal cards={cards} onClose={()=>setModal('')} onSave={addDebt}/>}
+    {modal==='transaction'&&<TransactionModal cards={cards} accounts={accountsWithBalance} initialDate={page==='calendar'?selectedDate:today()} onClose={()=>setModal('')} onSave={addTransaction}/>}
+    {modal==='recurring'&&<RecurringBillModal cards={cards} accounts={accountsWithBalance} initial={editingBill} onClose={()=>{setModal('');setEditingBill(null);}} onSave={saveRecurringBill}/>}
+    {payingBill&&<PayCommitmentModal bill={payingBill} accounts={accountsWithBalance} onClose={()=>setPayingBill(null)} onSave={(amount,date,accountId)=>payRecurringBill(payingBill,amount,date,accountId)}/>}
+    {modal==='debt'&&<DebtModal cards={cards} accounts={accountsWithBalance} onClose={()=>setModal('')} onSave={addDebt}/>}
     {modal==='goal'&&<GoalModal initial={editingGoal} onClose={()=>{setModal('');setEditingGoal(null);}} onSave={saveGoal}/>}
-    {movingGoal&&<GoalMovementModal goal={movingGoal.goal} type={movingGoal.type} saved={goalSavedOf(data,movingGoal.goal.id)} onClose={()=>setMovingGoal(null)} onSave={(amount,date,note)=>moveGoal(movingGoal.goal,movingGoal.type,amount,date,note)}/>}
-    {modal==='investment'&&<InvestmentModal initial={editingInvestment} onClose={()=>{setModal('');setEditingInvestment(null);}} onSave={saveInvestment}/>}
-    {operatingInvestment&&<InvestmentOperationModal investment={operatingInvestment.inv} type={operatingInvestment.type} onClose={()=>setOperatingInvestment(null)} onSave={(quantity,price,date)=>operateInvestment(operatingInvestment.inv,operatingInvestment.type,quantity,price,date)}/>}
-    {modal==='card'&&<CardModal accounts={accountsOf(data)} initialAccountId={newCardAccountId} onClose={()=>{setModal('');setNewCardAccountId('');}} onSave={addCard}/>}
-    {modal==='payment'&&<PaymentModal cards={cards} accounts={accountsOf(data)} transactions={tx} payments={data.payments} initialCard={selectedCard} initialInvoice={paymentInvoice} onClose={()=>setModal('')} onSave={payInvoice}/>}
+    {movingGoal&&<GoalMovementModal goal={movingGoal.goal} type={movingGoal.type} saved={goalSavedOf(data,movingGoal.goal.id)} accounts={accountsWithBalance} onClose={()=>setMovingGoal(null)} onSave={(amount,date,note,accountId)=>moveGoal(movingGoal.goal,movingGoal.type,amount,date,note,accountId)}/>}
+    {modal==='investment'&&<InvestmentModal initial={editingInvestment} accounts={accountsWithBalance} onClose={()=>{setModal('');setEditingInvestment(null);}} onSave={saveInvestment}/>}
+    {operatingInvestment&&<InvestmentOperationModal investment={operatingInvestment.inv} type={operatingInvestment.type} accounts={accountsWithBalance} onClose={()=>setOperatingInvestment(null)} onSave={(quantity,price,date,accountId)=>operateInvestment(operatingInvestment.inv,operatingInvestment.type,quantity,price,date,accountId)}/>}
+    {modal==='card'&&<CardModal accounts={accountsWithBalance} initialAccountId={newCardAccountId} onClose={()=>{setModal('');setNewCardAccountId('');}} onSave={addCard}/>}
+    {modal==='payment'&&<PaymentModal cards={cards} accounts={accountsWithBalance} transactions={tx} payments={data.payments} initialCard={selectedCard} initialInvoice={paymentInvoice} onClose={()=>setModal('')} onSave={payInvoice}/>}
     {modal==='export'&&<div className="overlay"><div className="modal"><div className="modal-head"><h2>Backup dos dados</h2><button className="icon-btn" onClick={()=>setModal('')}><X/></button></div><p className="muted">Exporte uma cópia JSON dos seus dados. Guarde o arquivo em local seguro.</p><button className="primary-btn full" onClick={()=>{const blob=new Blob([JSON.stringify(stripInternal(data),null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='monetts-backup.json';a.click();URL.revokeObjectURL(a.href);setModal('');notify('Backup exportado.');}}>Exportar backup</button><label className="field">Restaurar backup<input type="file" accept="application/json" onChange={async e=>{try{const parsed=JSON.parse(await e.target.files[0].text());if(!parsed||!Array.isArray(parsed.cards)||!Array.isArray(parsed.transactions)||!Array.isArray(parsed.payments))throw Error();if(confirm('Substituir os dados atuais pelo backup selecionado?')){setData(ensureAccounts(stripInternal(parsed)));setModal('');notify('Backup restaurado.');}}catch{notify('Arquivo de backup inválido.');}}}/></label></div></div>}
     {toast&&<div className="toast"><Check size={16}/>{toast}</div>}
   </div>;
@@ -670,7 +671,7 @@ function DebtsPage({data,cards,onNew,onEdit,onPayBill,onPayInvoice,onViewCard,on
     </section>}
   </>;
 }
-function DebtModal({cards,onClose,onSave}){
+function DebtModal({cards,accounts=[],onClose,onSave}){
   const [description,setDescription]=useState('');
   const [amount,setAmount]=useState('');
   const [installments,setInstallments]=useState('');
@@ -678,9 +679,10 @@ function DebtModal({cards,onClose,onSave}){
   const [startMonth,setStartMonth]=useState(today().slice(0,7));
   const [paymentMethod,setPaymentMethod]=useState('account');
   const [cardId,setCardId]=useState(cards.find(c=>c.type!=='benefit')?.id||'');
+  const [accountId,setAccountId]=useState(accounts[0]?.id||'');
   const total=(Number(String(amount).replace(',','.'))||0)*(Number(installments)||0);
   return <ModalShell title="Nova dívida ou empréstimo" onClose={onClose}>
-    <form onSubmit={e=>{e.preventDefault();onSave({description,amount:Number(String(amount).replace(',','.')),installments,dueDay,startMonth,paymentMethod,cardId});}}>
+    <form onSubmit={e=>{e.preventDefault();onSave({description,amount:Number(String(amount).replace(',','.')),installments,dueDay,startMonth,paymentMethod,cardId,accountId});}}>
       <label className="field">Nome<input required value={description} onChange={e=>setDescription(e.target.value)} placeholder="Ex.: Empréstimo banco, Financiamento moto"/></label>
       <div className="form-row">
         <label className="field">Valor da parcela (R$)<input required type="number" min="0.01" step="0.01" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="0,00"/></label>
@@ -691,7 +693,7 @@ function DebtModal({cards,onClose,onSave}){
         <label className="field">Primeira parcela em<input required type="month" value={startMonth} onChange={e=>setStartMonth(e.target.value)}/></label>
       </div>
       <label className="field">Forma de pagamento<select value={paymentMethod} onChange={e=>setPaymentMethod(e.target.value)}><option value="account">Conta (pix/débito/boleto)</option><option value="card">Cartão de crédito</option></select></label>
-      {paymentMethod==='card'&&<label className="field">Cartão<select value={cardId} onChange={e=>setCardId(e.target.value)}>{cards.filter(c=>c.type!=='benefit').map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>}
+      {paymentMethod==='card'?<label className="field">Cartão<select value={cardId} onChange={e=>setCardId(e.target.value)}>{cards.filter(c=>c.type!=='benefit').map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>:<AccountSelect accounts={accounts} value={accountId} onChange={setAccountId} amount={Number(String(amount).replace(',','.'))||0}/>}
       <p className="hint">{total>0?`Total restante estimado: ${money(total)}. `:''}A dívida entra na agenda de compromissos e cada parcela paga sai da lista sem duplicar. Cartões de crédito não precisam ser cadastrados aqui — eles já entram pelo saldo em aberto.</p>
       <div className="modal-actions"><button type="button" className="secondary-btn" onClick={onClose}>Cancelar</button><button className="primary-btn">Salvar dívida</button></div>
     </form>
@@ -876,21 +878,22 @@ function GoalModal({initial,onClose,onSave}){
     </form>
   </ModalShell>;
 }
-function GoalMovementModal({goal,type,saved,onClose,onSave}){
+function GoalMovementModal({goal,type,saved,accounts=[],onClose,onSave}){const [accountId,setAccountId]=useState(accounts[0]?.id||'');
   const [amount,setAmount]=useState('');
   const [date,setDate]=useState(today());
   const [note,setNote]=useState('');
   const withdraw=type==='withdraw';
   return <ModalShell title={withdraw?`Resgatar de ${goal.name}`:`Guardar em ${goal.name}`} onClose={onClose}>
-    <form onSubmit={e=>{e.preventDefault();onSave(Number(String(amount).replace(',','.')),date,note.trim());}}>
+    <form onSubmit={e=>{e.preventDefault();onSave(Number(String(amount).replace(',','.')),date,note.trim(),accountId);}}>
       <div className="invoice-summary"><small>Guardado nesta meta</small><strong>{money(saved)}</strong></div>
       <label className="field">Valor (R$)<input required type="number" min="0.01" step="0.01" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="0,00"/></label>
       <div className="form-row">
         <label className="field">Data<input required type="date" value={date} onChange={e=>setDate(e.target.value)}/></label>
         <label className="field">Nota (opcional)<input value={note} onChange={e=>setNote(e.target.value)} placeholder="Ex.: sobra do mês"/></label>
       </div>
-      <p className="hint">{withdraw?'O valor volta pro saldo livre da conta.':'O valor sai do saldo livre da conta e fica reservado — não conta como despesa no relatório.'}</p>
-      <div className="modal-actions"><button type="button" className="secondary-btn" onClick={onClose}>Cancelar</button><button className="primary-btn">{withdraw?'Confirmar resgate':'Guardar'}</button></div>
+      <AccountSelect accounts={accounts} value={accountId} onChange={setAccountId} label={withdraw?'Volta pra qual conta?':'Sai de qual conta?'} amount={withdraw?0:Number(String(amount).replace(',','.'))||0}/>
+      <p className="hint">{withdraw?'O valor volta pro saldo livre da conta escolhida.':'O valor sai do saldo livre da conta escolhida e fica reservado — não conta como despesa no relatório.'}</p>
+      <div className="modal-actions"><button type="button" className="secondary-btn" onClick={onClose}>Cancelar</button><button className="primary-btn" disabled={!withdraw&&isInsufficient(accounts,accountId,Number(String(amount).replace(',','.'))||0)}>{withdraw?'Confirmar resgate':'Guardar'}</button></div>
     </form>
   </ModalShell>;
 }
@@ -977,7 +980,7 @@ function WealthPage({data,accountBalance,benefitBalance,debts,setPage,onNewInves
     })}</div>}
   </>;
 }
-function InvestmentModal({initial,onClose,onSave}){
+function InvestmentModal({initial,accounts=[],onClose,onSave}){const [accountId,setAccountId]=useState(accounts[0]?.id||'');
   const [symbol,setSymbol]=useState(initial?.symbol||'');
   const [name,setName]=useState(initial?.name||'');
   const [type,setType]=useState(initial?.type||'Ação');
@@ -989,7 +992,7 @@ function InvestmentModal({initial,onClose,onSave}){
   return <ModalShell title={initial?`Editar ${initial.symbol}`:'Novo investimento'} onClose={onClose}>
     <form onSubmit={e=>{e.preventDefault();onSave(initial
       ?{symbol,name,type,currentPrice:Number(String(currentPrice).replace(',','.'))}
-      :{symbol,name,type,quantity:Number(String(quantity).replace(',','.')),price:Number(String(price).replace(',','.')),date});}}>
+      :{symbol,name,type,quantity:Number(String(quantity).replace(',','.')),price:Number(String(price).replace(',','.')),date,accountId});}}>
       <div className="form-row">
         <label className="field">Código do ativo<input required value={symbol} onChange={e=>setSymbol(e.target.value.toUpperCase())} placeholder="Ex.: PETR4, MXRF11, BTC"/></label>
         <label className="field">Tipo<select value={type} onChange={e=>setType(e.target.value)}>{['Ação','FII','ETF','Cripto','Renda fixa','Outro'].map(t=><option key={t}>{t}</option>)}</select></label>
@@ -1003,29 +1006,31 @@ function InvestmentModal({initial,onClose,onSave}){
             <label className="field">Preço por unidade (R$)<input type="number" min="0" step="0.01" value={price} onChange={e=>setPrice(e.target.value)} placeholder="0,00"/></label>
           </div>
           <label className="field">Data da compra<input type="date" value={date} onChange={e=>setDate(e.target.value)}/></label>
+          <AccountSelect accounts={accounts} value={accountId} onChange={setAccountId} amount={total}/>
           <div className="invoice-summary"><small>Total da compra (sai do saldo livre)</small><strong>{money(total)}</strong></div>
           <p className="hint">Quantidade e preço são a compra inicial. Se ainda não comprou, deixe em branco e registre depois em Comprar mais.</p>
         </>}
-      <div className="modal-actions"><button type="button" className="secondary-btn" onClick={onClose}>Cancelar</button><button className="primary-btn">{initial?'Salvar alterações':'Adicionar à carteira'}</button></div>
+      <div className="modal-actions"><button type="button" className="secondary-btn" onClick={onClose}>Cancelar</button><button className="primary-btn" disabled={!initial&&isInsufficient(accounts,accountId,total)}>{initial?'Salvar alterações':'Adicionar à carteira'}</button></div>
     </form>
   </ModalShell>;
 }
-function InvestmentOperationModal({investment,type,onClose,onSave}){
+function InvestmentOperationModal({investment,type,accounts=[],onClose,onSave}){const [accountId,setAccountId]=useState(accounts[0]?.id||'');
   const [quantity,setQuantity]=useState('');
   const [price,setPrice]=useState(investment.currentPrice||'');
   const [date,setDate]=useState(today());
   const total=(Number(String(quantity).replace(',','.'))||0)*(Number(String(price).replace(',','.'))||0);
   const sell=type==='sell';
   return <ModalShell title={`${sell?'Vender':'Comprar'} ${investment.symbol}`} onClose={onClose}>
-    <form onSubmit={e=>{e.preventDefault();onSave(Number(String(quantity).replace(',','.')),Number(String(price).replace(',','.')),date);}}>
+    <form onSubmit={e=>{e.preventDefault();onSave(Number(String(quantity).replace(',','.')),Number(String(price).replace(',','.')),date,accountId);}}>
       <div className="invoice-summary"><small>Você tem</small><strong>{investment.quantity} × {investment.symbol}</strong></div>
       <div className="form-row">
         <label className="field">Quantidade<input required type="number" min="0.00000001" step="any" value={quantity} onChange={e=>setQuantity(e.target.value)} placeholder="Ex.: 10"/></label>
         <label className="field">Preço por unidade (R$)<input required type="number" min="0.01" step="0.01" value={price} onChange={e=>setPrice(e.target.value)} placeholder="0,00"/></label>
       </div>
       <label className="field">Data<input required type="date" value={date} onChange={e=>setDate(e.target.value)}/></label>
+      <AccountSelect accounts={accounts} value={accountId} onChange={setAccountId} label={sell?'Volta pra qual conta?':'Sai de qual conta?'} amount={sell?0:total}/>
       <div className="invoice-summary"><small>{sell?'Total que volta pra conta':'Total que sai do saldo livre'}</small><strong>{money(total)}</strong></div>
-      <div className="modal-actions"><button type="button" className="secondary-btn" onClick={onClose}>Cancelar</button><button className="primary-btn">{sell?'Confirmar venda':'Confirmar compra'}</button></div>
+      <div className="modal-actions"><button type="button" className="secondary-btn" onClick={onClose}>Cancelar</button><button className="primary-btn" disabled={!sell&&isInsufficient(accounts,accountId,total)}>{sell?'Confirmar venda':'Confirmar compra'}</button></div>
     </form>
   </ModalShell>;
 }
@@ -1133,6 +1138,15 @@ function AccountsPage({data,cards,onNewAccount,onEditAccount,onDeleteAccount,onN
     </section>}
   </>;
 }
+function AccountSelect({accounts=[],value,onChange,label='Sai de qual conta?',amount=0}){
+  const account=accounts.find(a=>a.id===value);
+  const insufficient=account&&Number(amount)>0&&Number(amount)>(account.balance??0)+0.005;
+  return <>
+    <label className="field">{label}<select value={value} onChange={e=>onChange(e.target.value)}>{accounts.map(a=><option key={a.id} value={a.id}>{a.name} — saldo {money(a.balance??0)}</option>)}</select></label>
+    {insufficient&&<p className="insufficient-warning">⚠️ Saldo insuficiente na conta {account.name}: você tem {money(account.balance??0)} e está tentando tirar {money(Number(amount))}. Faltam {money(Number(amount)-(account.balance??0))} — escolha outra conta ou ajuste o saldo dela.</p>}
+  </>;
+}
+const isInsufficient=(accounts,accountId,amount)=>{const account=accounts.find(a=>a.id===accountId);return Boolean(account&&Number(amount)>0&&Number(amount)>(account.balance??0)+0.005);};
 function CardInvoices({card,transactions,payments,cards}){
   const [tab,setTab]=useState('next');
   const [selected,setSelected]=useState('');
@@ -1163,8 +1177,8 @@ function TransactionList({items,cards,empty='Nenhuma movimentação por aqui ain
 }
 function Empty({title,text,action}){return <div className="empty-state large"><CreditCard size={30}/><h3>{title}</h3><p>{text}</p><button className="primary-btn" onClick={action}><Plus size={17}/> Adicionar cartão</button></div>}
 function ModalShell({title,onClose,children}){return <div className="overlay" onMouseDown={e=>e.target===e.currentTarget&&onClose()}><div className="modal"><div className="modal-head"><h2>{title}</h2><button className="icon-btn" onClick={onClose}><X size={19}/></button></div>{children}</div></div>}
-function TransactionModal({cards,accounts=[],initialDate=today(),onClose,onSave}){const [accountId,setAccountId]=useState(accounts[0]?.id||MAIN_ACCOUNT_ID);const [type,setType]=useState('expense');const [description,setDescription]=useState('');const [amount,setAmount]=useState('');const [category,setCategory]=useState('Alimentação');const [date,setDate]=useState(initialDate);const [paymentMethod,setPaymentMethod]=useState('account');const [cardId,setCardId]=useState(cards[0]?.id||'');const [installments,setInstallments]=useState('1');return <ModalShell title="Nova movimentação" onClose={onClose}><form onSubmit={e=>{e.preventDefault();onSave({type,description,amount:Number(amount.replace(',','.')),category,date,paymentMethod,cardId,accountId,installments});}}><div className="segmented"><button type="button" className={type==='expense'?'selected':''} onClick={()=>setType('expense')}>Despesa</button><button type="button" className={type==='income'?'selected':''} onClick={()=>{setType('income');setPaymentMethod('account');}}>Receita</button></div><label className="field">Descrição<input required value={description} onChange={e=>setDescription(e.target.value)} placeholder="Ex.: Mercado"/></label><label className="field">Valor total (R$)<input required type="number" min="0.01" step="0.01" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="0,00"/></label><div className="form-row"><label className="field">Categoria<select value={category} onChange={e=>setCategory(e.target.value)}>{['Moradia','Alimentação','Transporte','Saúde','Lazer','Compras','Salário','Investimentos','Outros'].map(x=><option key={x}>{x}</option>)}</select></label><label className="field">Data<input type="date" value={date} onChange={e=>setDate(e.target.value)}/></label></div>{type==='income'&&<label className="field">Entrou em qual conta?<select value={accountId} onChange={e=>setAccountId(e.target.value)}>{accounts.map(a=><option value={a.id} key={a.id}>{a.name}</option>)}</select></label>}{type==='expense'&&<><label className="field">Forma de pagamento<select value={paymentMethod} onChange={e=>setPaymentMethod(e.target.value)}><option value="account">Débito / Pix (conta)</option><option value="card" disabled={!cards.length}>Cartão de crédito</option></select></label>{paymentMethod==='account'&&<label className="field">Saiu de qual conta?<select value={accountId} onChange={e=>setAccountId(e.target.value)}>{accounts.map(a=><option value={a.id} key={a.id}>{a.name}</option>)}</select></label>}{paymentMethod==='card'&&<><label className="field">Selecione o cartão<select required value={cardId} onChange={e=>setCardId(e.target.value)}>{cards.map(c=><option value={c.id} key={c.id}>{c.name} — limite {money(c.limit)}</option>)}</select></label><label className="field">Quantidade de parcelas<select value={installments} onChange={e=>setInstallments(e.target.value)}>{Array.from({length:24},(_,i)=><option value={i+1} key={i+1}>{i+1}x</option>)}</select></label><p className="hint">O valor total será dividido nas faturas mensais futuras. A primeira parcela entra no mês da compra.</p></>}</> }<div className="modal-actions"><button type="button" className="secondary-btn" onClick={onClose}>Cancelar</button><button className="primary-btn" type="submit">Salvar movimentação</button></div></form></ModalShell>}
-function RecurringBillModal({cards,initial,onClose,onSave}){
+function TransactionModal({cards,accounts=[],initialDate=today(),onClose,onSave}){const [accountId,setAccountId]=useState(accounts[0]?.id||MAIN_ACCOUNT_ID);const [type,setType]=useState('expense');const [description,setDescription]=useState('');const [amount,setAmount]=useState('');const [category,setCategory]=useState('Alimentação');const [date,setDate]=useState(initialDate);const [paymentMethod,setPaymentMethod]=useState('account');const [cardId,setCardId]=useState(cards[0]?.id||'');const [installments,setInstallments]=useState('1');return <ModalShell title="Nova movimentação" onClose={onClose}><form onSubmit={e=>{e.preventDefault();onSave({type,description,amount:Number(amount.replace(',','.')),category,date,paymentMethod,cardId,accountId,installments});}}><div className="segmented"><button type="button" className={type==='expense'?'selected':''} onClick={()=>setType('expense')}>Despesa</button><button type="button" className={type==='income'?'selected':''} onClick={()=>{setType('income');setPaymentMethod('account');}}>Receita</button></div><label className="field">Descrição<input required value={description} onChange={e=>setDescription(e.target.value)} placeholder="Ex.: Mercado"/></label><label className="field">Valor total (R$)<input required type="number" min="0.01" step="0.01" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="0,00"/></label><div className="form-row"><label className="field">Categoria<select value={category} onChange={e=>setCategory(e.target.value)}>{['Moradia','Alimentação','Transporte','Saúde','Lazer','Compras','Salário','Investimentos','Outros'].map(x=><option key={x}>{x}</option>)}</select></label><label className="field">Data<input type="date" value={date} onChange={e=>setDate(e.target.value)}/></label></div>{type==='income'&&<AccountSelect accounts={accounts} value={accountId} onChange={setAccountId} label="Entrou em qual conta?"/>}{type==='expense'&&<><label className="field">Forma de pagamento<select value={paymentMethod} onChange={e=>setPaymentMethod(e.target.value)}><option value="account">Débito / Pix (conta)</option><option value="card" disabled={!cards.length}>Cartão de crédito</option></select></label>{paymentMethod==='account'&&<AccountSelect accounts={accounts} value={accountId} onChange={setAccountId} label="Saiu de qual conta?" amount={Number(String(amount).replace(',','.'))||0}/>}{paymentMethod==='card'&&<><label className="field">Selecione o cartão<select required value={cardId} onChange={e=>setCardId(e.target.value)}>{cards.map(c=><option value={c.id} key={c.id}>{c.name} — limite {money(c.limit)}</option>)}</select></label><label className="field">Quantidade de parcelas<select value={installments} onChange={e=>setInstallments(e.target.value)}>{Array.from({length:24},(_,i)=><option value={i+1} key={i+1}>{i+1}x</option>)}</select></label><p className="hint">O valor total será dividido nas faturas mensais futuras. A primeira parcela entra no mês da compra.</p></>}</> }<div className="modal-actions"><button type="button" className="secondary-btn" onClick={onClose}>Cancelar</button><button className="primary-btn" type="submit" disabled={type==='expense'&&paymentMethod==='account'&&isInsufficient(accounts,accountId,Number(String(amount).replace(',','.'))||0)}>Salvar movimentação</button></div></form></ModalShell>}
+function RecurringBillModal({cards,accounts=[],initial,onClose,onSave}){
   const [description,setDescription]=useState(initial?.description||'');
   const [amount,setAmount]=useState(initial?.amount??'');
   const [frequency,setFrequency]=useState(initial?.frequency||'monthly');
@@ -1175,10 +1189,11 @@ function RecurringBillModal({cards,initial,onClose,onSave}){
   const [category,setCategory]=useState(initial?.category||'Moradia');
   const [paymentMethod,setPaymentMethod]=useState(initial?.paymentMethod||'account');
   const [cardId,setCardId]=useState(initial?.cardId||cards.find(c=>c.type!=='benefit')?.id||cards[0]?.id||'');
+  const [accountId,setAccountId]=useState(accounts.some(a=>a.id===initial?.accountId)?initial.accountId:accounts[0]?.id||'');
   const [endMonth,setEndMonth]=useState(initial?.endMonth||'');
   const months=['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
   return <ModalShell title={initial?'Editar compromisso':'Novo compromisso'} onClose={onClose}>
-    <form onSubmit={e=>{e.preventDefault();onSave({description,amount:Number(String(amount).replace(',','.')),frequency,dueDay,dueMonth,dueDate,variable,category,paymentMethod,cardId,endMonth});}}>
+    <form onSubmit={e=>{e.preventDefault();onSave({description,amount:Number(String(amount).replace(',','.')),frequency,dueDay,dueMonth,dueDate,variable,category,paymentMethod,cardId,accountId,endMonth});}}>
       <label className="field">Nome<input required value={description} onChange={e=>setDescription(e.target.value)} placeholder="Ex.: Aluguel, Internet, IPVA"/></label>
       <div className="form-row">
         <label className="field">{variable?'Valor estimado (R$)':'Valor (R$)'}<input required type="number" min="0.01" step="0.01" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="0,00"/></label>
@@ -1196,22 +1211,24 @@ function RecurringBillModal({cards,initial,onClose,onSave}){
       <label className="check-field"><input type="checkbox" checked={variable} onChange={e=>setVariable(e.target.checked)}/> Valor variável — confirmar o valor real ao pagar</label>
       <label className="field">Categoria<input value={category} onChange={e=>setCategory(e.target.value)} placeholder="Ex.: Moradia"/></label>
       <label className="field">Forma de pagamento<select value={paymentMethod} onChange={e=>setPaymentMethod(e.target.value)}><option value="account">Conta (pix/débito/boleto)</option><option value="card">Cartão de crédito</option></select></label>
-      {paymentMethod==='card'&&<label className="field">Cartão<select value={cardId} onChange={e=>setCardId(e.target.value)}>{cards.filter(c=>c.type!=='benefit').map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>}
+      {paymentMethod==='card'?<label className="field">Cartão<select value={cardId} onChange={e=>setCardId(e.target.value)}>{cards.filter(c=>c.type!=='benefit').map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>:<AccountSelect accounts={accounts} value={accountId} onChange={setAccountId} amount={Number(String(amount).replace(',','.'))||0}/>}
       <p className="hint">O compromisso entra na agenda junto com faturas e lançamentos futuros, sem duplicar. Ao marcar como pago, ele vira um lançamento normal no histórico.</p>
       <div className="modal-actions"><button type="button" className="secondary-btn" onClick={onClose}>Cancelar</button><button className="primary-btn">{initial?'Salvar alterações':'Salvar compromisso'}</button></div>
     </form>
   </ModalShell>;
 }
-function PayCommitmentModal({bill,onClose,onSave}){
+function PayCommitmentModal({bill,accounts=[],onClose,onSave}){
   const [amount,setAmount]=useState(bill.amount);
   const [date,setDate]=useState(today());
+  const [accountId,setAccountId]=useState(accounts.some(a=>a.id===bill.accountId)?bill.accountId:accounts[0]?.id||'');
   return <ModalShell title={`Pagar ${bill.description}`} onClose={onClose}>
-    <form onSubmit={e=>{e.preventDefault();onSave(Number(String(amount).replace(',','.')),date);}}>
+    <form onSubmit={e=>{e.preventDefault();onSave(Number(String(amount).replace(',','.')),date,accountId);}}>
       <div className="invoice-summary"><small>Vencimento {fmtDate(bill.dueDate)}{bill.overdue?' · atrasado':''}{bill.variable?' · valor estimado':''}</small><strong>{money(bill.amount)}</strong></div>
       <label className="field">Valor pago (R$)<input required type="number" min="0.01" step="0.01" value={amount} onChange={e=>setAmount(e.target.value)}/></label>
       <label className="field">Data do pagamento<input required type="date" value={date} onChange={e=>setDate(e.target.value)}/></label>
+      {bill.paymentMethod!=='card'&&<AccountSelect accounts={accounts} value={accountId} onChange={setAccountId} amount={Number(String(amount).replace(',','.'))||0}/>}
       <p className="hint">{bill.variable?'Confira o valor real da conta antes de confirmar. ':' '}O pagamento entra no histórico e este vencimento sai da agenda.</p>
-      <div className="modal-actions"><button type="button" className="secondary-btn" onClick={onClose}>Cancelar</button><button className="primary-btn">Confirmar pagamento</button></div>
+      <div className="modal-actions"><button type="button" className="secondary-btn" onClick={onClose}>Cancelar</button><button className="primary-btn" disabled={bill.paymentMethod!=='card'&&isInsufficient(accounts,accountId,Number(String(amount).replace(',','.'))||0)}>Confirmar pagamento</button></div>
     </form>
   </ModalShell>;
 }
@@ -1225,5 +1242,5 @@ function PaymentModal({cards,accounts=[],transactions,payments,initialCard,initi
   const inv=card?invoicesOf(card,transactions,payments).find(i=>i.month===invoiceMonth):null;
   const due=Math.max(0,inv?inv.remaining:0);
   const dates=card?invoiceDates(card,invoiceMonth):{};
-  return <ModalShell title="Registrar pagamento" onClose={onClose}><form onSubmit={e=>{e.preventDefault();onSave({cardId,invoiceMonth,amount:Number(amount),date,accountId});}}><label className="field">Cartão<select value={cardId} onChange={e=>{setCardId(e.target.value);setInvoiceMonth(nextOpen(e.target.value));}}>{cards.map(c=><option value={c.id} key={c.id}>{c.name}</option>)}</select></label><label className="field">Fatura (mês do vencimento)<input type="month" value={invoiceMonth} onChange={e=>setInvoiceMonth(e.target.value)}/></label><div className="invoice-summary"><small>Fatura de {monthLabel(invoiceMonth)}{dates.dueDate?` · vence ${fmtDate(dates.dueDate)}`:''} — falta pagar</small><strong>{money(due)}</strong>{inv&&inv.paid>0&&<small>Total {money(inv.total)} · já pago {money(inv.paid)}</small>}</div><label className="field">Valor pago (R$)<input required type="number" min="0.01" max={due} step="0.01" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="0,00"/></label><label className="field">Data do pagamento<input type="date" value={date} onChange={e=>setDate(e.target.value)}/></label><label className="field">Sai de qual conta?<select value={accountId} onChange={e=>setAccountId(e.target.value)}>{accounts.map(a=><option value={a.id} key={a.id}>{a.name}</option>)}</select></label><p className="hint">Compra feita depois do fechamento cai na fatura seguinte, e parcela futura já consome o limite. O pagamento sai da conta escolhida e reduz só a fatura selecionada; pagamento parcial mantém o restante em aberto.</p><div className="modal-actions"><button type="button" className="secondary-btn" onClick={onClose}>Cancelar</button><button className="primary-btn" disabled={!due}>Confirmar pagamento</button></div></form></ModalShell>
+  return <ModalShell title="Registrar pagamento" onClose={onClose}><form onSubmit={e=>{e.preventDefault();onSave({cardId,invoiceMonth,amount:Number(amount),date,accountId});}}><label className="field">Cartão<select value={cardId} onChange={e=>{setCardId(e.target.value);setInvoiceMonth(nextOpen(e.target.value));}}>{cards.map(c=><option value={c.id} key={c.id}>{c.name}</option>)}</select></label><label className="field">Fatura (mês do vencimento)<input type="month" value={invoiceMonth} onChange={e=>setInvoiceMonth(e.target.value)}/></label><div className="invoice-summary"><small>Fatura de {monthLabel(invoiceMonth)}{dates.dueDate?` · vence ${fmtDate(dates.dueDate)}`:''} — falta pagar</small><strong>{money(due)}</strong>{inv&&inv.paid>0&&<small>Total {money(inv.total)} · já pago {money(inv.paid)}</small>}</div><label className="field">Valor pago (R$)<input required type="number" min="0.01" max={due} step="0.01" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="0,00"/></label><label className="field">Data do pagamento<input type="date" value={date} onChange={e=>setDate(e.target.value)}/></label><AccountSelect accounts={accounts} value={accountId} onChange={setAccountId} amount={Number(amount)||0}/><p className="hint">Compra feita depois do fechamento cai na fatura seguinte, e parcela futura já consome o limite. O pagamento sai da conta escolhida e reduz só a fatura selecionada; pagamento parcial mantém o restante em aberto.</p><div className="modal-actions"><button type="button" className="secondary-btn" onClick={onClose}>Cancelar</button><button className="primary-btn" disabled={!due||isInsufficient(accounts,accountId,Number(amount)||0)}>Confirmar pagamento</button></div></form></ModalShell>
 }
